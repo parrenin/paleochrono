@@ -1132,7 +1132,7 @@ class Site(object):
             resi_airint_jac = pccfg.way*(self.fct_airage_jac(self.airintervals_depthbot)-\
                           self.fct_airage_jac(self.airintervals_depthtop))/self.airintervals_sigma
             if self.airintervals_correlation_bool:
-                resi_airint_jac = lu_solve(self.airintervals_lu_piv, np.trasnpose(resi_airint_jac))
+                resi_airint_jac = lu_solve(self.airintervals_lu_piv, np.transpose(resi_airint_jac))
                 resi_airint_jac = np.transpose(resi_airint_jac)
             resi_delta_depth_jac = self.fct_delta_depth_jac(self.delta_depth_depth)/ \
                                     self.delta_depth_sigma

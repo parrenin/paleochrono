@@ -7,6 +7,14 @@ import numpy as np
 import math as m
 #from numba import jit
 
+# @jit
+# def interp(x, xp, fp, left=None, right=None):
+#     if left==None:
+#         left=fp[0]
+#     if right==None:
+#         right=fp[-1]
+#     return np.interp(x, xp, fp, left, right)
+
 def interp_lin_aver(x_out, x_in, y_in):
     """Return a linear interpolation of a (x_in,y_in) series at x_out abscissas with averaging."""
     y_out = np.nan*np.zeros(np.size(x_out)-1)
