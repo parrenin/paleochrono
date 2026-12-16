@@ -179,6 +179,20 @@ class SitePair(object):
             else:
                 self.airicehorizons_correlation_bool = False
 
+        # Depths where the Jacobians of the sites are needed by this pair
+        # (see residuals_jacobian1 and residuals_jacobian2).
+        self.site1.add_jac_depths('age', self.iceicehorizons_depth1)
+        self.site2.add_jac_depths('age', self.iceicehorizons_depth2)
+        if self.site1.archive == 'icecore' and self.site2.archive == 'icecore':
+            self.site1.add_jac_depths('airage', self.airairhorizons_depth1)
+            self.site2.add_jac_depths('airage', self.airairhorizons_depth2)
+        if self.site2.archive == 'icecore':
+            self.site1.add_jac_depths('age', self.iceairhorizons_depth1)
+            self.site2.add_jac_depths('airage', self.iceairhorizons_depth2)
+        if self.site1.archive == 'icecore':
+            self.site1.add_jac_depths('airage', self.airicehorizons_depth1)
+            self.site2.add_jac_depths('age', self.airicehorizons_depth2)
+
     def residuals(self):
         """Calculate the residual terms of a pair of sites."""
 

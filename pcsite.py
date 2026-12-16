@@ -748,6 +748,26 @@ class Site(object):
             self.tuning[key]["target_age"] = df['age'].to_numpy(dtype=float)
             self.tuning[key]["target_value"] = df['value'].to_numpy(dtype=float)
 
+        # Depths where the Jacobians of age, airage and delta_depth are needed
+        # by the observations of this site. Site pairs add their own depths.
+        self.jac_depths = {'age': np.array([]), 'airage': np.array([]),
+                           'delta_depth': np.array([])}
+        self.add_jac_depths('age', self.icehorizons_depth, self.iceintervals_depthtop,
+                            self.iceintervals_depthbot)
+        if self.archive == 'icecore':
+            self.add_jac_depths('airage', self.airhorizons_depth, self.airintervals_depthtop,
+                                self.airintervals_depthbot)
+            self.add_jac_depths('delta_depth', self.delta_depth_depth)
+        for key in self.tuning:
+            if self.tuning[key]["air_proxy"]:
+                self.add_jac_depths('airage', self.tuning[key]["data_depth"])
+            else:
+                self.add_jac_depths('age', self.tuning[key]["data_depth"])
+
+    def add_jac_depths(self, name, *depths):
+        """Add depths where the Jacobian of output name will be needed."""
+        self.jac_depths[name] = np.unique(np.concatenate((self.jac_depths[name],)+depths))
+
     def raw_model(self):
         """Calculate the raw model, that is before applying correction functions."""
 
@@ -819,7 +839,7 @@ class Site(object):
         return np.interp(self.corr_lid_jac_x, self.corr_lid_age,
                          self.chol_lid[:, i]*self.sigmap_corr_lid)
 
-    def corrected_jacobian(self, outputs=None):
+    def corrected_jacobian(self, outputs=None, at_obs=False):
         """Calculate the Jacobian of some outputs of the corrected model.
 
         outputs is a list of output names, among 'age', 'accu', 'agedens' and,
@@ -827,6 +847,11 @@ class Site(object):
         'airagedens' and 'delta_age'. By default, the outputs needed for the
         residuals are calculated. The Jacobian of output X is stored in
         self.X_jac, of shape (nb_variables, len(X)).
+        If at_obs is True, the Jacobians are only stored at the depths where the
+        observations need them, self.jac_depths[X] (only for 'age', 'airage' and
+        'delta_depth'): each row is still calculated on the whole depth grid,
+        but is then interpolated at these depths. self.X_jac then has shape
+        (nb_variables, len(self.jac_depths[X])).
         Only asking for the outputs needed limits the memory used.
         """
 
@@ -842,12 +867,17 @@ class Site(object):
                           'icelayerthick': len(self.icelayerthick), 'tau': len(self.tau),
                           'lid': len(self.lid), 'airagedens': len(self.airagedens),
                           'delta_age': len(self.age)})
+        if at_obs:
+            for name in outputs:
+                sizes[name] = len(self.jac_depths[name])
         for name in outputs:
             setattr(self, name+'_jac', np.zeros((len(self.variables), sizes[name])))
 
         def store(name, row, vec):
             """Store the derivative vec of output name wrt variable row."""
             if name in outputs:
+                if at_obs:
+                    vec = interp(self.jac_depths[name], self.depth, vec)
                 getattr(self, name+'_jac')[row, :] = vec
 
         store('age', 0, self.age_top_sigma * np.ones(len(self.age)))
@@ -1047,24 +1077,25 @@ class Site(object):
         """Return the age at given depths."""
         return interp(depth, self.depth, self.age)
 
+    def jac_at_depths(self, name, depth):
+        """Jacobian of output name at the given depths, from self.name_jac
+        calculated by corrected_jacobian(at_obs=True)."""
+        index = np.searchsorted(self.jac_depths[name], depth)
+        if np.any(index >= len(self.jac_depths[name])) or \
+            not np.array_equal(self.jac_depths[name][index], depth, equal_nan=True):
+            sys.exit('Jacobian of '+name+' not calculated at some depths of '+self.label)
+        # C order, as the matrix products done later on depend on the memory layout.
+        return np.ascontiguousarray(getattr(self, name+'_jac')[:, index])
+
     def fct_age_jac(self, depth):
-        jac = []
-        for i in range(len(self.variables)):
-            jac.append(np.array([interp(depth, self.depth, self.age_jac[i,])]))
-        return np.concatenate(jac)
+        return self.jac_at_depths('age', depth)
 
     def fct_airage_jac(self, depth):
-        jac = []
-        for i in range(len(self.variables)):
-            jac.append(np.array([interp(depth, self.depth, self.airage_jac[i,])]))
-        return np.concatenate(jac)
-    
+        return self.jac_at_depths('airage', depth)
+
     def fct_delta_depth_jac(self, depth):
-        jac = []
-        for i in range(len(self.variables)):
-            jac.append(np.array([interp(depth, self.depth, self.delta_depth_jac[i,])]))
-        return np.concatenate(jac)
-    
+        return self.jac_at_depths('delta_depth', depth)
+
     def fct_age_delta(self, depth):
         return interp(depth, self.depth, self.age_delta)
 

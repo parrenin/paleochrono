@@ -222,7 +222,7 @@ def jacobian_analytical(var):
     with analytical formulas."""
     jac_list = []
     for k, dlabj in enumerate(pccfg.list_sites):
-        D[dlabj].corrected_jacobian()
+        D[dlabj].corrected_jacobian(at_obs=True)
         deriv = []
         for i, dlab in enumerate(pccfg.list_sites):
             if dlabj == dlab:
@@ -262,7 +262,7 @@ def jacobian_blocks():
     nb_sites = len(pccfg.list_sites)
     jac = np.array([[None for _ in range(nb_sites)] for _ in range(nb_sites)])
     for k, dlabk in enumerate(pccfg.list_sites):
-        D[dlabk].corrected_jacobian()
+        D[dlabk].corrected_jacobian(at_obs=True)
         jac[k, k] = D[dlabk].residuals_jacobian()
         for l, dlabl in enumerate(pccfg.list_sites):
             if l < k:
@@ -373,7 +373,7 @@ def jacobian_adjoint(var):
     jac = np.array([[None for _ in range(len(pccfg.list_sites))]
                     for _ in range(len(pccfg.list_sites))])
     for i, dlab in enumerate(pccfg.list_sites):
-        D[dlab].corrected_jacobian()
+        D[dlab].corrected_jacobian(at_obs=True)
         for j, dlab2 in enumerate(pccfg.list_sites):
             if j == i:
                 jac[i, i] = D[dlab].residuals_jacobian()
