@@ -501,7 +501,7 @@ class Site(object):
                                                                          self.depth, self.uiedepth)
 
         #Accu correlation matrix
-        self.correlation_corr_a = interp(np.abs(np.ones((np.size(self.corr_a_age),\
+        correlation_corr_a = interp(np.abs(np.ones((np.size(self.corr_a_age),\
             np.size(self.corr_a_age)))*self.corr_a_age-\
             np.transpose(np.ones((np.size(self.corr_a_age),\
             np.size(self.corr_a_age)))*self.corr_a_age)),\
@@ -510,7 +510,7 @@ class Site(object):
         
         if self.archive == 'icecore':
             #LID correlation matrix
-            self.correlation_corr_lid = interp(np.abs(np.ones((np.size(self.corr_lid_age),\
+            correlation_corr_lid = interp(np.abs(np.ones((np.size(self.corr_lid_age),\
                 np.size(self.corr_lid_age)))*self.corr_lid_age-np.transpose(np.ones((np.size(\
                 self.corr_lid_age),np.size(self.corr_lid_age)))*self.corr_lid_age)),\
                 np.array([0,self.lambda_lid]),np.array([1, 0]))
@@ -521,35 +521,30 @@ class Site(object):
             elif self.lambda_thinning_shape == 'constant':
                 self.lambda_tau = self.lambda_tau * np.ones_like(self.depth_mid)
 
-            self.correlation_corr_tau = np.ones((np.size(self.corr_tau_depth), 
+            correlation_corr_tau = np.ones((np.size(self.corr_tau_depth), 
                                                        np.size(self.corr_tau_depth)))
             for i in range(np.size(self.corr_tau_depth)):
                 for j in range(np.size(self.corr_tau_depth)):
                     lambda_tau = interp((self.corr_tau_depth[i]+self.corr_tau_depth[j])/2, 
                                         self.depth_mid, self.lambda_tau)
-                    self.correlation_corr_tau[i, j] = interp(np.abs(self.corr_tau_depth[i]-self.corr_tau_depth[j]), 
+                    correlation_corr_tau[i, j] = interp(np.abs(self.corr_tau_depth[i]-self.corr_tau_depth[j]), 
                                                              np.array([0,lambda_tau]),np.array([1, 0]) )
 
 
-        self.chol_a = cholesky(self.correlation_corr_a)
+        # The correlation matrices are only needed to compute their Cholesky
+        # factors: they are local variables, so that their memory is freed.
+        # The Jacobian of the corrections with respect to the variables is not
+        # stored either: its rows are computed on the fly by corr_*_jac_row.
+        self.chol_a = cholesky(correlation_corr_a)
+        correlation_corr_a = None
 #        self.chol_a_lu_piv = lu_factor(self.chol_a) #FIXME: do we always need to do this?
-        self.corr_a_jacmat = np.zeros((len(self.corr_a), len(self.age_model)-1))
-        for i in range(len(self.corr_a)):
-            corr_vec = self.chol_a[:, i]*self.sigmap_corr_a
-            self.corr_a_jacmat[i, :] = np.interp((self.age_model[:-1]+self.age_model[1:])/2,
-                                      self.corr_a_age, corr_vec)
+        self.corr_a_jac_x = (self.age_model[:-1]+self.age_model[1:])/2
         if self.archive == 'icecore':
-            self.chol_tau = cholesky(self.correlation_corr_tau)
-            self.corr_tau_jacmat = np.zeros((len(self.corr_tau), len(self.depth_mid)))
-            for i in range(len(self.corr_tau)):
-                corr_vec = self.chol_tau[:, i]*self.sigmap_corr_tau
-                self.corr_tau_jacmat[i, :] = np.interp(self.depth_mid, self.corr_tau_depth, corr_vec)
-            self.chol_lid = cholesky(self.correlation_corr_lid)
-            self.corr_lid_jacmat = np.zeros((len(self.corr_lid), len(self.airage_model)))
-            for i in range(len(self.corr_lid)):
-                corr_vec = self.chol_lid[:, i]*self.sigmap_corr_lid
-                self.corr_lid_jacmat[i, :] = np.interp(self.airage_model,
-                                          self.corr_lid_age, corr_vec)
+            self.chol_tau = cholesky(correlation_corr_tau)
+            correlation_corr_tau = None
+            self.chol_lid = cholesky(correlation_corr_lid)
+            correlation_corr_lid = None
+            self.corr_lid_jac_x = self.airage_model + 0
 
 #Definition of the variable vector
             
@@ -809,6 +804,21 @@ class Site(object):
                 self.airlayerthick_model = 1/self.airagedens_model
 
     
+    def corr_a_jac_row(self, i):
+        """Derivative of the deporate correction wrt the i-th corr_a variable."""
+        return np.interp(self.corr_a_jac_x, self.corr_a_age,
+                         self.chol_a[:, i]*self.sigmap_corr_a)
+
+    def corr_tau_jac_row(self, i):
+        """Derivative of the thinning correction wrt the i-th corr_tau variable."""
+        return np.interp(self.depth_mid, self.corr_tau_depth,
+                         self.chol_tau[:, i]*self.sigmap_corr_tau)
+
+    def corr_lid_jac_row(self, i):
+        """Derivative of the LID correction wrt the i-th corr_lid variable."""
+        return np.interp(self.corr_lid_jac_x, self.corr_lid_age,
+                         self.chol_lid[:, i]*self.sigmap_corr_lid)
+
     def corrected_jacobian(self, full=False):
         """Calculate the Jacobian"""
 
@@ -836,9 +846,10 @@ class Site(object):
             
         for i in range(len(self.corr_a)):
 
-            agedens_vec = - self.corr_a_jacmat[i, :] * self.agedens
+            corr_a_jac_row = self.corr_a_jac_row(i)
+            agedens_vec = - corr_a_jac_row * self.agedens
             if full:
-                accu_vec =  self.corr_a_jacmat[i, :] * self.accu
+                accu_vec =  corr_a_jac_row * self.accu
                 self.accu_jac[1+i, :] = accu_vec
                 self.agedens_jac[1+i, :] = agedens_vec
 
@@ -851,7 +862,7 @@ class Site(object):
                 airage_vec = interp(self.ice_equiv_depth, self.depth, age_vec)
                 self.airage_jac[1+i, :] = airage_vec
                 if full:
-                    icelayerthick_vec = self.corr_a_jacmat[i, :] * self.icelayerthick
+                    icelayerthick_vec = corr_a_jac_row * self.icelayerthick
                     self.icelayerthick_jac[1+i, :] = icelayerthick_vec
                     self.airagedens_jac[1+i, :] = pccfg.way*np.diff(airage_vec)
 
@@ -859,11 +870,12 @@ class Site(object):
             
             for i in range(len(self.corr_tau)):
 
-                agedens_vec = -self.corr_tau_jacmat[i, :] * self.agedens                
+                corr_tau_jac_row = self.corr_tau_jac_row(i)
+                agedens_vec = -corr_tau_jac_row * self.agedens                
                 age_vec = pccfg.way*np.cumsum(np.concatenate((np.array([0]), self.depth_inter*agedens_vec)))
                 self.age_jac[1+len(self.corr_a)+i, :] = age_vec
                 
-                thin_vec = -self.corr_tau_jacmat[i, :] * self.dens/self.tau
+                thin_vec = -corr_tau_jac_row * self.dens/self.tau
                 udepth_vec = np.cumsum(np.concatenate((np.array([0]), self.depth_inter*thin_vec)))
                 delta_depth_vec = - interp(self.ice_equiv_depth, self.depth_mid,
                                               self.tau/self.dens) * (udepth_vec - \
@@ -874,9 +886,9 @@ class Site(object):
                 self.airage_jac[1+len(self.corr_a)+i, :] = airage_vec
                 self.delta_depth_jac[1+len(self.corr_a)+i, :] = delta_depth_vec
                 if full:
-                    icelayerthick_vec = self.corr_tau_jacmat[i, :] * self.icelayerthick
+                    icelayerthick_vec = corr_tau_jac_row * self.icelayerthick
                     self.icelayerthick_jac[1+len(self.corr_a)+i, :] = icelayerthick_vec
-                    tau_vec = self.corr_tau_jacmat[i, :] * self.tau
+                    tau_vec = corr_tau_jac_row * self.tau
                     self.tau_jac[1+len(self.corr_a)+i, :] = tau_vec
                     self.agedens_jac[1+len(self.corr_a)+i, :] = agedens_vec
                     self.airagedens_jac[1+len(self.corr_a)+i, :] = pccfg.way*np.diff(airage_vec)
@@ -885,7 +897,7 @@ class Site(object):
 
             for i in range(len(self.corr_lid)):
 
-                lid_vec = self.corr_lid_jacmat[i, :] * self.lid
+                lid_vec = self.corr_lid_jac_row(i) * self.lid
                 delta_depth_vec = self.dens_firn * lid_vec * \
                                     interp(self.ice_equiv_depth, self.depth_mid, 
                                               self.tau/self.dens)
