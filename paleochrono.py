@@ -243,9 +243,36 @@ def jacobian_analytical(var):
                         deriv.append(np.zeros((len(D[dlabj].variables),
                                                RESI_SIZE[j, i])))
         jac_list.append(np.concatenate(deriv, axis=1))
+        D[dlabj].corrected_jacobian_free()
     jacob = np.concatenate(jac_list)
 #    print(np.shape(jacob), np.shape(resid()), len(VARIABLES))
     return np.transpose(jacob)
+
+
+def jacobian_blocks():
+    """Blocks of the Jacobian of the observation residuals.
+
+    jac[i, i] is the derivative of the residuals of site i wrt the variables of
+    site i. For i != j, jac[i, j] is the derivative of the residuals of the
+    site pair made of sites i and j wrt the variables of site j. Each block
+    has shape (nb_variables, nb_residuals).
+    The blocks are computed one site at a time, freeing the Jacobian of the
+    corrected model of a site before computing the next one, to limit memory.
+    """
+    nb_sites = len(pccfg.list_sites)
+    jac = np.array([[None for _ in range(nb_sites)] for _ in range(nb_sites)])
+    for k, dlabk in enumerate(pccfg.list_sites):
+        D[dlabk].corrected_jacobian()
+        jac[k, k] = D[dlabk].residuals_jacobian()
+        for l, dlabl in enumerate(pccfg.list_sites):
+            if l < k:
+                # Pair l-k: site k is the second site of the pair.
+                jac[l, k] = DC[dlabl+'-'+dlabk].residuals_jacobian2()
+            elif l > k:
+                # Pair k-l: site k is the first site of the pair.
+                jac[l, k] = DC[dlabk+'-'+dlabl].residuals_jacobian1()
+        D[dlabk].corrected_jacobian_free()
+    return jac
 
 
 def jacobian_obs():
@@ -254,39 +281,29 @@ def jacobian_obs():
     variables. The prior part of the Jacobian (the identity) is left out."""
     var_index = np.concatenate(([0], np.cumsum([np.size(D[dlab].variables)
                                                 for dlab in pccfg.list_sites])))
-    for dlab in pccfg.list_sites:
-        D[dlab].corrected_jacobian()
+    jac = jacobian_blocks()
     obsjac = np.zeros((RESI_SIZE_TOT-VAR_SIZE, VAR_SIZE))
     row = 0
     for i, dlab in enumerate(pccfg.list_sites):
         obsjac[row:row+RESI_SIZE[i, i], var_index[i]:var_index[i+1]] = \
-            np.transpose(D[dlab].residuals_jacobian())
+            np.transpose(jac[i, i])
+        jac[i, i] = None
         row = row+RESI_SIZE[i, i]
         for j, dlab2 in enumerate(pccfg.list_sites):
             if j < i:
-                pair = DC[dlab2+'-'+dlab]
                 obsjac[row:row+RESI_SIZE[j, i], var_index[i]:var_index[i+1]] = \
-                    np.transpose(pair.residuals_jacobian2())
+                    np.transpose(jac[j, i])
                 obsjac[row:row+RESI_SIZE[j, i], var_index[j]:var_index[j+1]] = \
-                    np.transpose(pair.residuals_jacobian1())
+                    np.transpose(jac[i, j])
+                jac[j, i] = None
+                jac[i, j] = None
                 row = row+RESI_SIZE[j, i]
-    for dlab in pccfg.list_sites:
-        D[dlab].corrected_jacobian_free()
     return obsjac
 
 
 def jacobian_semi_adjoint(var):
 
-    jac = np.array([[None for _ in range(len(pccfg.list_sites))]
-                    for _ in range(len(pccfg.list_sites))])
-    for i, dlab in enumerate(pccfg.list_sites):
-        D[dlab].corrected_jacobian()
-        for j, dlab2 in enumerate(pccfg.list_sites):
-            if j == i:
-                jac[i, i] = D[dlab].residuals_jacobian()
-            if j < i:
-                jac[j, i] = DC[dlab2+'-'+dlab].residuals_jacobian2()
-                jac[i, j] = DC[dlab2+'-'+dlab].residuals_jacobian1()
+    jac = jacobian_blocks()
 
     def mv(v):
 

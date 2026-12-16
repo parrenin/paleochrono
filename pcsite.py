@@ -917,6 +917,8 @@ class Site(object):
         self.icelayerthick_jac = None
         self.tau_jac = None
         self.lid_jac = None
+        self.agedens_jac = None
+        self.airagedens_jac = None
 
     def model_delta(self, var):
         """Calculate the Jacobian operator applied to a vector var."""
