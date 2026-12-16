@@ -248,6 +248,33 @@ def jacobian_analytical(var):
     return np.transpose(jacob)
 
 
+def jacobian_obs():
+    """Jacobian of the observation residuals only, as a dense (m x n) matrix,
+    where m is the number of observation residuals and n the number of
+    variables. The prior part of the Jacobian (the identity) is left out."""
+    var_index = np.concatenate(([0], np.cumsum([np.size(D[dlab].variables)
+                                                for dlab in pccfg.list_sites])))
+    for dlab in pccfg.list_sites:
+        D[dlab].corrected_jacobian()
+    obsjac = np.zeros((RESI_SIZE_TOT-VAR_SIZE, VAR_SIZE))
+    row = 0
+    for i, dlab in enumerate(pccfg.list_sites):
+        obsjac[row:row+RESI_SIZE[i, i], var_index[i]:var_index[i+1]] = \
+            np.transpose(D[dlab].residuals_jacobian())
+        row = row+RESI_SIZE[i, i]
+        for j, dlab2 in enumerate(pccfg.list_sites):
+            if j < i:
+                pair = DC[dlab2+'-'+dlab]
+                obsjac[row:row+RESI_SIZE[j, i], var_index[i]:var_index[i+1]] = \
+                    np.transpose(pair.residuals_jacobian2())
+                obsjac[row:row+RESI_SIZE[j, i], var_index[j]:var_index[j+1]] = \
+                    np.transpose(pair.residuals_jacobian1())
+                row = row+RESI_SIZE[j, i]
+    for dlab in pccfg.list_sites:
+        D[dlab].corrected_jacobian_free()
+    return obsjac
+
+
 def jacobian_semi_adjoint(var):
 
     jac = np.array([[None for _ in range(len(pccfg.list_sites))]
@@ -460,6 +487,13 @@ for di, dlabel in enumerate(pccfg.list_sites):
 
 VAR_SIZE = len(VARIABLES)
 RESI_SIZE_TOT = len(resid())
+# Mask of the observation residuals in the full residuals vector
+# (the other residuals are the variables themselves, i.e. the prior).
+OBS_ROWS = np.ones(RESI_SIZE_TOT, dtype=bool)
+INDEX = 0
+for di, dlabel in enumerate(pccfg.list_sites):
+    OBS_ROWS[INDEX:INDEX+np.size(D[dlabel].variables)] = False
+    INDEX = INDEX+np.size(D[dlabel].variables)+np.sum(RESI_SIZE[:di+1, di])
 pcprint('Size of VARIABLES vector: '+ str(VAR_SIZE))
 pcprint('Size of RESIDUALS vector: '+ str(RESI_SIZE_TOT))
 
@@ -491,60 +525,47 @@ if pccfg.opt_method == "trf" or pccfg.opt_method == 'lm':
     pcprint('Optimized cost function: ' + str(cost_function(VARIABLES)))
     pcprint('Optimization execution time: ' + str(time.perf_counter() - START_TIME_OPT) + ' seconds')
     if pccfg.jacobian == 'adjoint' or pccfg.jacobian == 'semi_adjoint':
-        print('Calculating Jacobian matrix.')
-        JACMAT = jacobian_analytical(VARIABLES)
-#        print('Size of JACMAT in kbytes',JACMAT.nbytes/1000)
-        for dlabel in pccfg.list_sites:
-            D[dlabel].corrected_jacobian_free()
+        print('Calculating observation Jacobian matrix.')
+        OBSJAC = jacobian_obs()
     else:
-        JACMAT = OptimizeResult.jac
-    print('Calculating Hessian matrix.')
-    HESS = dot(np.transpose(JACMAT), JACMAT)
-    JACMAT = None
+        OBSJAC = np.asarray(OptimizeResult.jac)[OBS_ROWS, :]
+    OptimizeResult = None
 elif pccfg.opt_method == 'none':
     print('No optimization')
     VARIABLES = np.zeros(np.size(VARIABLES))
-    HESS = np.diag(np.ones(np.size(VARIABLES)))
+    OBSJAC = np.zeros((0, np.size(VARIABLES)))
 else:
     print(pccfg.opt_method, ': Optimization method not recognized.')
     sys.exit()
 #print 'solution: ',VARIABLES
 
-print('Factorisation of the Hessian matrix')
-HESS_chol = cholesky(HESS)
-HESS = None
-#HESS_chol = cholesky(HESS, overwrite_a=True, check_finite=False)
-#HESS_chol = np.transpose(HESS_chol)
-#COV = np.linalg.inv(HESS)
-#HESS = None
+# Posterior covariance of the (whitened) variables, with A = OBSJAC (m x n):
+#     C = (I_n + A^T A)^-1 = I_n - A^T (I_m + A A^T)^-1 A = I_n - W^T W,
+# with W = L^-1 A and L L^T = I_m + A A^T (Woodbury identity).
+# Only m x m and m x n matrices are formed, m being the number of observation
+# residuals, which does not depend on the resolution of the correction grids.
+print('Woodbury factorisation of the posterior covariance matrix')
+if np.shape(OBSJAC)[0] > 0:
+    K_CHOL = cholesky(dot(OBSJAC, np.transpose(OBSJAC)) +
+                      np.eye(np.shape(OBSJAC)[0]))
+    COV_W = solve_triangular(K_CHOL, OBSJAC, lower=True)
+    K_CHOL = None
+else:
+    COV_W = OBSJAC
+OBSJAC = None
 
-print('Calculation of confidence intervals')
-# COV = np.linalg.inv(HESS)
 INDEXSITE = 0
 for dlabel in pccfg.list_sites:
-    print('Covariance matrix for '+dlabel)
-#    input('Before solving the triangular system. Program paused.')
     SIZESITE = np.size(D[dlabel].variables)
     D[dlabel].variables = VARIABLES[INDEXSITE:INDEXSITE+SIZESITE]
-    block1 = np.zeros((INDEXSITE, SIZESITE))
-    block2 = np.diag(np.ones(SIZESITE))
-    block3 = np.zeros((np.size(VARIABLES)-INDEXSITE-SIZESITE, SIZESITE))
-    block = np.vstack((block1, block2, block3))
-    toto = solve_triangular(HESS_chol, block, lower=True)
-    block = None
-    D[dlabel].cov = dot(np.transpose(toto), toto)
-    toto = None
-#    D[dlabel].cov = COV[INDEXSITE:INDEXSITE+SIZESITE,INDEXSITE:INDEXSITE+SIZESITE]
-    INDEXSITE = INDEXSITE+np.size(D[dlabel].variables)
-#    input('Before calculating sigma. Program paused.')
-#    COV[INDEXSITE:INDEXSITE+SIZESITE,:] = None
-#    COV[:,INDEXSITE:INDEXSITE+SIZESITE] = None
-HESS_chol = None
+    D[dlabel].cov_w = COV_W[:, INDEXSITE:INDEXSITE+SIZESITE]
+    INDEXSITE = INDEXSITE+SIZESITE
 for dlabel in pccfg.list_sites:
     print('Confidence intervals for '+dlabel)
     if pccfg.calc_errors:
         D[dlabel].sigma()
-    D[dlabel].cov = None
+    D[dlabel].cov_w = None
+COV_W = None
 
 # Final display and output
 print('Figures, outliers detection and saving')

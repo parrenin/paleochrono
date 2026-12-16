@@ -279,7 +279,9 @@ class Site(object):
         self.sigma_accu = np.zeros_like(self.depth_mid)
         self.sigma_tau = np.zeros_like(self.depth_mid)
         self.ulidie = np.empty_like(self.depth)
-        self.cov = np.array([])
+        # Woodbury factor of the posterior covariance of this site's variables:
+        # cov = I - cov_w^T cov_w. It is set in paleochrono.py after optimization.
+        self.cov_w = None
 
 ## We set up the raw model
         if self.calc_a:
@@ -1172,7 +1174,7 @@ class Site(object):
 
     def jacobian(self):
         """Calculate the jacobian."""
-        epsilon = np.sqrt(np.diag(self.cov))/100000000.
+        epsilon = np.sqrt(np.maximum(1. - np.sum(self.cov_w**2, axis=0), 0.))/100000000.
         model0 = self.model(self.variables)
         jacob = np.empty((np.size(model0), np.size(self.variables)))
         for i in np.arange(np.size(self.variables)):
@@ -1192,98 +1194,72 @@ class Site(object):
         print(self.cov)
         return self.variables, self.cov
 
+    def post_sigma(self, jac):
+        """Posterior standard deviation of a model output, from its Jacobian.
+
+        jac has shape (nb_variables, nb_outputs). The posterior covariance of
+        the (whitened) variables is C = I - W^T W (Woodbury), with W = self.cov_w,
+        so that diag(jac^T C jac) = sum(jac**2) - sum((W jac)**2), computed
+        without forming any nb_outputs x nb_outputs or nb_variables x
+        nb_variables matrix.
+        """
+        w_jac = dot(self.cov_w, jac)
+        var = np.einsum('ij,ij->j', jac, jac) - np.einsum('ij,ij->j', w_jac, w_jac)
+        return np.sqrt(np.maximum(var, 0.))
+
     def sigma(self):
         """Calculate the error of various variables."""
 
         if pccfg.jacobian == 'automatic' or pccfg.jacobian == 'numerical' or \
         pccfg.jacobian == 'semi_analytical':
-    
-            jacob = self.jacobian()
-    #        input('After calculating per site Jacobian. Program paused.')
-    
+
+            jacob = np.transpose(self.jacobian())
+
             index = 0
-            c_model = dot(jacob[index:index+np.size(self.age), :], dot(self.cov,\
-                                   np.transpose(jacob[index:index+np.size(self.age), :])))
-            self.sigma_age = np.sqrt(np.diag(c_model))
+            self.sigma_age = self.post_sigma(jacob[:, index:index+np.size(self.age)])
             index = index+np.size(self.age)
-    #        input('After calculating sigma_age. Program paused.')
-            c_model = dot(jacob[index:index+np.size(self.accu), :], dot(self.cov,\
-                                   np.transpose(jacob[index:index+np.size(self.accu), :])))
-            self.sigma_accu = np.sqrt(np.diag(c_model))
+            self.sigma_accu = self.post_sigma(jacob[:, index:index+np.size(self.accu)])
             self.sigma_agedens = self.sigma_accu / self.accu**2
             index = index+np.size(self.accu)
-    
-            self.sigma_accu_model = interp((self.age_model[1:]+self.age_model[:-1])/2,
-                                              self.corr_a_age, self.sigmap_corr_a)
-    
+
             if self.archive == 'icecore':
-                c_model = dot(jacob[index:index+np.size(self.icelayerthick), :], dot(self.cov,\
-                                       np.transpose(jacob[index:index+np.size(self.icelayerthick), :])))
-                self.sigma_icelayerthick = np.sqrt(np.diag(c_model))
+                self.sigma_icelayerthick = self.post_sigma(
+                    jacob[:, index:index+np.size(self.icelayerthick)])
                 self.sigma_agedens = - self.sigma_icelayerthick / self.icelayerthick**2
                 index = index+np.size(self.icelayerthick)
-                c_model = dot(jacob[index:index+np.size(self.airage), :], dot(self.cov,\
-                                       np.transpose(jacob[index:index+np.size(self.airage), :])))
-                self.sigma_airage = np.sqrt(np.diag(c_model))
+                self.sigma_airage = self.post_sigma(jacob[:, index:index+np.size(self.airage)])
                 index = index+np.size(self.airage)
-                c_model = dot(jacob[index:index+np.size(self.delta_depth), :], dot(self.cov,\
-                                       np.transpose(jacob[index:index+np.size(self.delta_depth), :])))
-                self.sigma_delta_depth = np.sqrt(np.diag(c_model))
+                self.sigma_delta_depth = self.post_sigma(
+                    jacob[:, index:index+np.size(self.delta_depth)])
                 index = index+np.size(self.delta_depth)
-                c_model = dot(jacob[index:index+np.size(self.tau), :], dot(self.cov,\
-                                       np.transpose(jacob[index:index+np.size(self.tau), :])))
-                self.sigma_tau = np.sqrt(np.diag(c_model))
+                self.sigma_tau = self.post_sigma(jacob[:, index:index+np.size(self.tau)])
                 index = index+np.size(self.tau)
-                c_model = dot(jacob[index:index+np.size(self.lid), :], dot(self.cov,\
-                                       np.transpose(jacob[index:index+np.size(self.lid), :])))
-                self.sigma_lid = np.sqrt(np.diag(c_model))
+                self.sigma_lid = self.post_sigma(jacob[:, index:index+np.size(self.lid)])
                 index = index+np.size(self.lid)
-                c_model = dot(jacob[index:index+np.size(self.airagedens), :], dot(self.cov,\
-                                       np.transpose(jacob[index:index+np.size(self.airagedens), :])))
-                self.sigma_airagedens = np.sqrt(np.diag(c_model))
+                self.sigma_airagedens = self.post_sigma(
+                    jacob[:, index:index+np.size(self.airagedens)])
                 index = index+np.size(self.airagedens)
-                c_model = dot(jacob[index:index+np.size(self.airlayerthick), :], dot(self.cov,\
-                                       np.transpose(jacob[index:index+np.size(self.airlayerthick), :])))
-                self.sigma_airlayerthick = np.sqrt(np.diag(c_model))
+                self.sigma_airlayerthick = self.post_sigma(
+                    jacob[:, index:index+np.size(self.airlayerthick)])
                 index = index+np.size(self.airlayerthick)
-                c_model = dot(jacob[index:index+np.size(self.age), :], dot(self.cov,\
-                                       np.transpose(jacob[index:index+np.size(self.age), :])))
-                self.sigma_delta_age = np.sqrt(np.diag(c_model))
-
+                self.sigma_delta_age = self.post_sigma(jacob[:, index:index+np.size(self.age)])
+            jacob = None
 
         else:
             self.corrected_jacobian(full=True)
-            c_model = dot(np.transpose(self.accu_jac), dot(self.cov, self.accu_jac))
-            self.sigma_accu = np.sqrt(np.diag(c_model))
-            c_model = dot(np.transpose(self.age_jac), dot(self.cov, self.age_jac))
-            self.sigma_age = np.sqrt(np.diag(c_model))
-            c_model = dot(np.transpose(self.agedens_jac), dot(self.cov, self.agedens_jac))
-            self.sigma_agedens = np.sqrt(np.diag(c_model))
-            
-    #        input('After calculating sigma_age with the analytical method. Program paused.')
+            self.sigma_accu = self.post_sigma(self.accu_jac)
+            self.sigma_age = self.post_sigma(self.age_jac)
+            self.sigma_agedens = self.post_sigma(self.agedens_jac)
+
             if self.archive == 'icecore':
-                c_model = dot(np.transpose(self.airage_jac), dot(self.cov, self.airage_jac))
-                self.sigma_airage = np.sqrt(np.diag(c_model))
-                c_model = dot(np.transpose(self.delta_depth_jac), 
-                                 dot(self.cov, self.delta_depth_jac))
-                self.sigma_delta_depth = np.sqrt(np.diag(c_model))
-                c_model = dot(np.transpose(self.icelayerthick_jac), 
-                                 dot(self.cov, self.icelayerthick_jac))
-                self.sigma_icelayerthick = np.sqrt(np.diag(c_model))
-                c_model = dot(np.transpose(self.tau_jac), 
-                                 dot(self.cov, self.tau_jac))
-                self.sigma_tau = np.sqrt(np.diag(c_model))
-                c_model = dot(np.transpose(self.lid_jac), 
-                                 dot(self.cov, self.lid_jac))
-                self.sigma_lid = np.sqrt(np.diag(c_model))
-                c_model = dot(np.transpose(self.age_jac-self.airage_jac), 
-                                 dot(self.cov, self.age_jac-self.airage_jac))
-                self.sigma_delta_age = np.sqrt(np.diag(c_model))
-                c_model = dot(np.transpose(self.airagedens_jac), 
-                                 dot(self.cov, self.airagedens_jac))
-                self.sigma_airagedens = np.sqrt(np.diag(c_model))
+                self.sigma_airage = self.post_sigma(self.airage_jac)
+                self.sigma_delta_depth = self.post_sigma(self.delta_depth_jac)
+                self.sigma_icelayerthick = self.post_sigma(self.icelayerthick_jac)
+                self.sigma_tau = self.post_sigma(self.tau_jac)
+                self.sigma_lid = self.post_sigma(self.lid_jac)
+                self.sigma_delta_age = self.post_sigma(self.age_jac-self.airage_jac)
+                self.sigma_airagedens = self.post_sigma(self.airagedens_jac)
                 self.sigma_airlayerthick = self.sigma_airagedens / self.agedens**2
-                
 
         self.sigma_accu_model = interp((self.age_model[1:]+self.age_model[:-1])/2,
                                               self.corr_a_age, self.sigmap_corr_a)
