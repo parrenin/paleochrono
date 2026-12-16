@@ -819,61 +819,70 @@ class Site(object):
         return np.interp(self.corr_lid_jac_x, self.corr_lid_age,
                          self.chol_lid[:, i]*self.sigmap_corr_lid)
 
-    def corrected_jacobian(self, full=False):
-        """Calculate the Jacobian"""
+    def corrected_jacobian(self, outputs=None):
+        """Calculate the Jacobian of some outputs of the corrected model.
 
+        outputs is a list of output names, among 'age', 'accu', 'agedens' and,
+        for ice cores, 'airage', 'delta_depth', 'icelayerthick', 'tau', 'lid',
+        'airagedens' and 'delta_age'. By default, the outputs needed for the
+        residuals are calculated. The Jacobian of output X is stored in
+        self.X_jac, of shape (nb_variables, len(X)).
+        Only asking for the outputs needed limits the memory used.
+        """
+
+        if outputs is None:
+            if self.archive == 'icecore':
+                outputs = ['age', 'airage', 'delta_depth']
+            else:
+                outputs = ['age']
+
+        sizes = {'age': len(self.age), 'accu': len(self.accu), 'agedens': len(self.agedens)}
         if self.archive == 'icecore':
-            self.age_jac = np.zeros((1+len(self.corr_a)+len(self.corr_tau)+len(self.corr_lid), len(self.age)))
-            self.airage_jac = np.zeros((1+len(self.corr_a)+len(self.corr_tau)+len(self.corr_lid), len(self.airage)))
-            self.airage_jac[0, :] = self.age_top_sigma * np.ones(len(self.airage))
-            self.delta_depth_jac = np.zeros((1+len(self.corr_a)+len(self.corr_tau)+len(self.corr_lid), len(self.depth)))
-    #        delta_depth_jac[0, :] = np.zeros(len(depth))
-            if full:
-                self.accu_jac = np.zeros((1+len(self.corr_a)+len(self.corr_tau)+len(self.corr_lid), len(self.accu)))
-                self.tau_jac = np.zeros((1+len(self.corr_a)+len(self.corr_tau)+len(self.corr_lid), len(self.tau)))
-                self.lid_jac = np.zeros((1+len(self.corr_a)+len(self.corr_tau)+len(self.corr_lid), len(self.lid)))
-                self.icelayerthick_jac = np.zeros((1+len(self.corr_a)+len(self.corr_tau)+len(self.corr_lid), len(self.icelayerthick)))
-                self.agedens_jac = np.zeros((1+len(self.corr_a)+len(self.corr_tau)+len(self.corr_lid), len(self.agedens)))
-                self.airagedens_jac = np.zeros((1+len(self.corr_a)+len(self.corr_tau)+len(self.corr_lid), len(self.airagedens)))
-            #        icelayerthick_jac[0, :] = np.zeros(len(icelayerthick))
-        else:
-            self.age_jac = np.zeros((1+len(self.corr_a), len(self.age)))
-            if full:
-                self.accu_jac = np.zeros((1+len(self.corr_a), len(self.accu)))
-                self.agedens_jac = np.zeros((1+len(self.corr_a), len(self.agedens)))
+            sizes.update({'airage': len(self.airage), 'delta_depth': len(self.depth),
+                          'icelayerthick': len(self.icelayerthick), 'tau': len(self.tau),
+                          'lid': len(self.lid), 'airagedens': len(self.airagedens),
+                          'delta_age': len(self.age)})
+        for name in outputs:
+            setattr(self, name+'_jac', np.zeros((len(self.variables), sizes[name])))
 
-        self.age_jac[0, :] = self.age_top_sigma * np.ones(len(self.age))
-            
+        def store(name, row, vec):
+            """Store the derivative vec of output name wrt variable row."""
+            if name in outputs:
+                getattr(self, name+'_jac')[row, :] = vec
+
+        store('age', 0, self.age_top_sigma * np.ones(len(self.age)))
+        if self.archive == 'icecore':
+            store('airage', 0, self.age_top_sigma * np.ones(len(self.airage)))
+
         for i in range(len(self.corr_a)):
 
+            row = 1+i
             corr_a_jac_row = self.corr_a_jac_row(i)
             agedens_vec = - corr_a_jac_row * self.agedens
-            if full:
-                accu_vec =  corr_a_jac_row * self.accu
-                self.accu_jac[1+i, :] = accu_vec
-                self.agedens_jac[1+i, :] = agedens_vec
+            store('accu', row, corr_a_jac_row * self.accu)
+            store('agedens', row, agedens_vec)
 
         #Ice age
             age_vec = pccfg.way*np.cumsum(np.concatenate((np.array([0]), self.depth_inter*agedens_vec)))
-            self.age_jac[1+i, :] = age_vec
+            store('age', row, age_vec)
 
         #Air age
             if self.archive == 'icecore':
                 airage_vec = interp(self.ice_equiv_depth, self.depth, age_vec)
-                self.airage_jac[1+i, :] = airage_vec
-                if full:
-                    icelayerthick_vec = corr_a_jac_row * self.icelayerthick
-                    self.icelayerthick_jac[1+i, :] = icelayerthick_vec
-                    self.airagedens_jac[1+i, :] = pccfg.way*np.diff(airage_vec)
+                store('airage', row, airage_vec)
+                store('icelayerthick', row, corr_a_jac_row * self.icelayerthick)
+                store('airagedens', row, pccfg.way*np.diff(airage_vec))
+                store('delta_age', row, age_vec-airage_vec)
 
         if self.archive == 'icecore':
             
             for i in range(len(self.corr_tau)):
 
+                row = 1+len(self.corr_a)+i
                 corr_tau_jac_row = self.corr_tau_jac_row(i)
                 agedens_vec = -corr_tau_jac_row * self.agedens                
                 age_vec = pccfg.way*np.cumsum(np.concatenate((np.array([0]), self.depth_inter*agedens_vec)))
-                self.age_jac[1+len(self.corr_a)+i, :] = age_vec
+                store('age', row, age_vec)
                 
                 thin_vec = -corr_tau_jac_row * self.dens/self.tau
                 udepth_vec = np.cumsum(np.concatenate((np.array([0]), self.depth_inter*thin_vec)))
@@ -883,31 +892,30 @@ class Site(object):
                 airage_vec = interp(self.ice_equiv_depth, self.depth, age_vec) \
                                 - pccfg.way* interp(self.ice_equiv_depth, self.depth_mid, self.agedens) * \
                                 delta_depth_vec
-                self.airage_jac[1+len(self.corr_a)+i, :] = airage_vec
-                self.delta_depth_jac[1+len(self.corr_a)+i, :] = delta_depth_vec
-                if full:
-                    icelayerthick_vec = corr_tau_jac_row * self.icelayerthick
-                    self.icelayerthick_jac[1+len(self.corr_a)+i, :] = icelayerthick_vec
-                    tau_vec = corr_tau_jac_row * self.tau
-                    self.tau_jac[1+len(self.corr_a)+i, :] = tau_vec
-                    self.agedens_jac[1+len(self.corr_a)+i, :] = agedens_vec
-                    self.airagedens_jac[1+len(self.corr_a)+i, :] = pccfg.way*np.diff(airage_vec)
+                store('airage', row, airage_vec)
+                store('delta_depth', row, delta_depth_vec)
+                store('icelayerthick', row, corr_tau_jac_row * self.icelayerthick)
+                store('tau', row, corr_tau_jac_row * self.tau)
+                store('agedens', row, agedens_vec)
+                store('airagedens', row, pccfg.way*np.diff(airage_vec))
+                store('delta_age', row, age_vec-airage_vec)
 
                 #To be continued...                
 
             for i in range(len(self.corr_lid)):
 
+                row = 1+len(self.corr_a)+len(self.corr_tau)+i
                 lid_vec = self.corr_lid_jac_row(i) * self.lid
                 delta_depth_vec = self.dens_firn * lid_vec * \
                                     interp(self.ice_equiv_depth, self.depth_mid, 
                                               self.tau/self.dens)
                 airage_vec = - pccfg.way*interp(self.ice_equiv_depth, self.depth_mid, 
                                           self.agedens) * delta_depth_vec
-                self.airage_jac[1+len(self.corr_a)+len(self.corr_tau)+i, :] = airage_vec
-                self.delta_depth_jac[1+len(self.corr_a)+len(self.corr_tau)+i, :] = delta_depth_vec
-                if full:
-                    self.lid_jac[1+len(self.corr_a)+len(self.corr_tau)+i, :] = lid_vec
-                    self.airagedens_jac[1+len(self.corr_a)+len(self.corr_tau)+i, :] = pccfg.way*np.diff(airage_vec)
+                store('airage', row, airage_vec)
+                store('delta_depth', row, delta_depth_vec)
+                store('lid', row, lid_vec)
+                store('airagedens', row, pccfg.way*np.diff(airage_vec))
+                store('delta_age', row, -airage_vec)
 
     def corrected_jacobian_free(self):
         self.accu_jac = None
@@ -919,6 +927,7 @@ class Site(object):
         self.lid_jac = None
         self.agedens_jac = None
         self.airagedens_jac = None
+        self.delta_age_jac = None
 
     def model_delta(self, var):
         """Calculate the Jacobian operator applied to a vector var."""
@@ -1221,6 +1230,13 @@ class Site(object):
         var = np.einsum('ij,ij->j', jac, jac) - np.einsum('ij,ij->j', w_jac, w_jac)
         return np.sqrt(np.maximum(var, 0.))
 
+    def output_sigma(self, name):
+        """Posterior standard deviation of output name of the corrected model."""
+        self.corrected_jacobian(outputs=[name])
+        sigma = self.post_sigma(getattr(self, name+'_jac'))
+        self.corrected_jacobian_free()
+        return sigma
+
     def sigma(self):
         """Calculate the error of various variables."""
 
@@ -1260,19 +1276,19 @@ class Site(object):
             jacob = None
 
         else:
-            self.corrected_jacobian(full=True)
-            self.sigma_accu = self.post_sigma(self.accu_jac)
-            self.sigma_age = self.post_sigma(self.age_jac)
-            self.sigma_agedens = self.post_sigma(self.agedens_jac)
+            # One output at a time, so that only one Jacobian matrix is in memory.
+            self.sigma_accu = self.output_sigma('accu')
+            self.sigma_age = self.output_sigma('age')
+            self.sigma_agedens = self.output_sigma('agedens')
 
             if self.archive == 'icecore':
-                self.sigma_airage = self.post_sigma(self.airage_jac)
-                self.sigma_delta_depth = self.post_sigma(self.delta_depth_jac)
-                self.sigma_icelayerthick = self.post_sigma(self.icelayerthick_jac)
-                self.sigma_tau = self.post_sigma(self.tau_jac)
-                self.sigma_lid = self.post_sigma(self.lid_jac)
-                self.sigma_delta_age = self.post_sigma(self.age_jac-self.airage_jac)
-                self.sigma_airagedens = self.post_sigma(self.airagedens_jac)
+                self.sigma_airage = self.output_sigma('airage')
+                self.sigma_delta_depth = self.output_sigma('delta_depth')
+                self.sigma_icelayerthick = self.output_sigma('icelayerthick')
+                self.sigma_tau = self.output_sigma('tau')
+                self.sigma_lid = self.output_sigma('lid')
+                self.sigma_delta_age = self.output_sigma('delta_age')
+                self.sigma_airagedens = self.output_sigma('airagedens')
                 self.sigma_airlayerthick = self.sigma_airagedens / self.agedens**2
 
         self.sigma_accu_model = interp((self.age_model[1:]+self.age_model[:-1])/2,
