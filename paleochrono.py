@@ -277,39 +277,122 @@ def jacobian_blocks():
     return jac
 
 
-def jacobian_obs():
-    """Jacobian of the observation residuals only, as a dense (m x n) matrix,
-    where m is the number of observation residuals and n the number of
-    variables. The prior part of the Jacobian (the identity) is left out."""
-    var_index = np.concatenate(([0], np.cumsum([np.size(D[dlab].variables)
-                                                for dlab in pccfg.list_sites])))
-    # First row of the residuals of each site (k, k) and site pair (j, k), j < k
-    first_row = {}
+class BlockJacobian:
+    """Jacobian A (m x n) of the observation residuals, stored by blocks.
+
+    The residuals of a site only depend on the variables of this site, and
+    the residuals of a site pair on the variables of its two sites, so that
+    most of A is zero. A is stored as a list of row groups (one per site and
+    per site pair, in the order of the residuals vector), each made of the
+    dense blocks of its sites: groups[g] = (first_row, last_row, {k: block}),
+    where block, of shape (nb rows of the group, nb variables of site k),
+    is A restricted to these rows and to the columns of site k.
+    """
+
+    def __init__(self, shape, var_index, groups):
+        self.shape = shape
+        self.var_index = var_index
+        self.groups = groups
+
+    @classmethod
+    def from_dense(cls, dense):
+        """Block storage of a dense observation Jacobian."""
+        var_index = site_var_index()
+        if np.shape(dense)[0] == 0:
+            return cls(np.shape(dense), var_index, [])
+        groups = [(first, last, {k: np.array(dense[first:last, var_index[k]:var_index[k+1]])
+                                 for k in sites})
+                  for _, first, last, sites in obs_groups()]
+        return cls(np.shape(dense), var_index, groups)
+
+    def cols(self, k):
+        return slice(self.var_index[k], self.var_index[k+1])
+
+    def dot(self, vec):
+        """A @ vec."""
+        result = np.zeros(self.shape[0])
+        for first, last, blocks in self.groups:
+            for k, block in blocks.items():
+                result[first:last] += np.dot(block, vec[self.cols(k)])
+        return result
+
+    def tdot(self, vec):
+        """A^T @ vec."""
+        result = np.zeros(self.shape[1])
+        for first, last, blocks in self.groups:
+            for k, block in blocks.items():
+                result[self.cols(k)] += np.dot(np.transpose(block), vec[first:last])
+        return result
+
+    def gram(self):
+        """A @ A^T, an m x m matrix."""
+        result = np.zeros((self.shape[0], self.shape[0]))
+        for g, (first, last, blocks) in enumerate(self.groups):
+            for first2, last2, blocks2 in self.groups[:g+1]:
+                common = [k for k in blocks if k in blocks2]
+                if not common:
+                    continue
+                product = sum(np.dot(blocks[k], np.transpose(blocks2[k])) for k in common)
+                result[first:last, first2:last2] = product
+                result[first2:last2, first:last] = np.transpose(product)
+        return result
+
+    def columns(self, k, free=False):
+        """The columns of site k of A, as a dense m x (nb variables of site k)
+        matrix. If free is True, the blocks of site k are then deleted."""
+        result = np.zeros((self.shape[0], self.var_index[k+1]-self.var_index[k]))
+        for first, last, blocks in self.groups:
+            if k in blocks:
+                result[first:last, :] = blocks[k]
+                if free:
+                    del blocks[k]
+        return result
+
+
+def site_var_index():
+    """Index of the first variable of each site in the variables vector (and
+    total number of variables at the end)."""
+    return np.concatenate(([0], np.cumsum([np.size(D[dlab].variables)
+                                           for dlab in pccfg.list_sites])))
+
+
+def obs_groups():
+    """Row groups of the observation residuals, in the order of the residuals
+    vector: (key, first_row, last_row, sites) with key = (k, k) for site k
+    and (j, k) for the site pair j-k, j < k. Empty groups are left out."""
+    groups = []
     row = 0
     for i in range(len(pccfg.list_sites)):
-        first_row[i, i] = row
-        row = row+RESI_SIZE[i, i]
-        for j in range(i):
-            first_row[j, i] = row
-            row = row+RESI_SIZE[j, i]
-    obsjac = np.zeros((RESI_SIZE_TOT-VAR_SIZE, VAR_SIZE))
+        for key in [(i, i)] + [(j, i) for j in range(i)]:
+            if RESI_SIZE[key] > 0:
+                groups.append((key, row, row+RESI_SIZE[key], sorted(set(key))))
+            row = row+RESI_SIZE[key]
+    return groups
 
-    def fill(key, block, k):
-        """Put block (nb_variables of site k x nb_residuals of key) in obsjac."""
-        obsjac[first_row[key]:first_row[key]+RESI_SIZE[key],
-               var_index[k]:var_index[k+1]] = np.transpose(block)
 
-    # One site at a time, filling obsjac directly, to limit memory.
+def jacobian_obs():
+    """Jacobian of the observation residuals only, as a BlockJacobian (the
+    prior part of the Jacobian, the identity, is left out)."""
+    groups = obs_groups()
+    blocks = {key: {} for key, _, _, _ in groups}
+
+    def put(key, block, k):
+        """Store block (nb variables of site k x nb residuals of key)."""
+        if key in blocks:
+            blocks[key][k] = np.transpose(block)
+
+    # One site at a time, freeing the Jacobian of its corrected model.
     for k, dlabk in enumerate(pccfg.list_sites):
         D[dlabk].corrected_jacobian(at_obs=True)
-        fill((k, k), D[dlabk].residuals_jacobian(), k)
+        put((k, k), D[dlabk].residuals_jacobian(), k)
         for l, dlabl in enumerate(pccfg.list_sites):
             if l < k:
-                fill((l, k), DC[dlabl+'-'+dlabk].residuals_jacobian2(), k)
+                put((l, k), DC[dlabl+'-'+dlabk].residuals_jacobian2(), k)
             elif l > k:
-                fill((k, l), DC[dlabk+'-'+dlabl].residuals_jacobian1(), k)
+                put((k, l), DC[dlabk+'-'+dlabl].residuals_jacobian1(), k)
         D[dlabk].corrected_jacobian_free()
-    return obsjac
+    return BlockJacobian((RESI_SIZE_TOT-VAR_SIZE, VAR_SIZE), site_var_index(),
+                         [(first, last, blocks[key]) for key, first, last, _ in groups])
 
 
 def optimize_tr_woodbury(var, max_iter=500):
@@ -347,13 +430,13 @@ def optimize_tr_woodbury(var, max_iter=500):
         if not jac_current:
             obsjac = None  # free the previous Jacobian before computing the new one
             obsjac = jacobian_obs()
-            grad = var + dot(np.transpose(obsjac), resi[OBS_ROWS])
+            grad = var + obsjac.tdot(resi[OBS_ROWS])
             optimality = np.max(np.abs(grad))
             if optimality < tol:
                 termination = '`gtol` termination condition is satisfied.'
                 break
-            kmat = dot(obsjac, np.transpose(obsjac))
-            b_vec = dot(obsjac, grad)
+            kmat = obsjac.gram()
+            b_vec = obsjac.dot(grad)
             grad2 = dot(grad, grad)
             jac_current = True
             lam = 0.
@@ -382,9 +465,9 @@ def optimize_tr_woodbury(var, max_iter=500):
             dphi = -0.5*norm2**-1.5*dnorm2
             lam = max(lam - phi/dphi, 0.)
             factor, y_vec, k_y, h_val = solve(lam)
-        step = -(grad - dot(np.transpose(obsjac), y_vec)) / (1.+lam)
+        step = -(grad - obsjac.tdot(y_vec)) / (1.+lam)
         step_norm = np.linalg.norm(step)
-        a_step = dot(obsjac, step)
+        a_step = obsjac.dot(step)
         predicted = -(dot(grad, step) + (dot(step, step) + dot(a_step, a_step))/2)
         var_new = var + step
         resi_new = residuals(var_new)
@@ -684,36 +767,38 @@ else:
 # Posterior covariance of the (whitened) variables, with A = OBSJAC (m x n):
 #     C = (I_n + A^T A)^-1 = I_n - A^T (I_m + A A^T)^-1 A = I_n - W^T W,
 # with W = L^-1 A and L L^T = I_m + A A^T (Woodbury identity).
-# Only m x m and m x n matrices are formed, m being the number of observation
-# residuals, which does not depend on the resolution of the correction grids.
+# Only m x m matrices and m x (nb variables of a site) matrices are formed, m
+# being the number of observation residuals, which does not depend on the
+# resolution of the correction grids. W, which is dense, is calculated one
+# site (one block of columns) at a time.
 print('Woodbury factorisation of the posterior covariance matrix')
-if np.shape(OBSJAC)[0] > 0:
-    K_CHOL = cholesky(dot(OBSJAC, np.transpose(OBSJAC)) +
-                      np.eye(np.shape(OBSJAC)[0]))
-    if pccfg.is_jax:
-        COV_W = solve_triangular(K_CHOL, OBSJAC, lower=True)
-    else:
-        # In place, to avoid a second m x n matrix: W^T = A^T L^-T is solved
-        # on A^T, which is Fortran-contiguous.
-        COV_W = np.transpose(dtrsm(1., np.asfortranarray(K_CHOL), np.transpose(OBSJAC),
-                                   side=1, lower=1, trans_a=1, overwrite_b=1))
-    K_CHOL = None
-else:
-    COV_W = OBSJAC
-OBSJAC = None
+if not isinstance(OBSJAC, BlockJacobian):
+    OBSJAC = BlockJacobian.from_dense(OBSJAC)
+if OBSJAC.shape[0] > 0:
+    K_CHOL = cholesky(OBSJAC.gram() + np.eye(OBSJAC.shape[0]))
 
 INDEXSITE = 0
 for dlabel in pccfg.list_sites:
     SIZESITE = np.size(D[dlabel].variables)
     D[dlabel].variables = VARIABLES[INDEXSITE:INDEXSITE+SIZESITE]
-    D[dlabel].cov_w = COV_W[:, INDEXSITE:INDEXSITE+SIZESITE]
     INDEXSITE = INDEXSITE+SIZESITE
-for dlabel in pccfg.list_sites:
+for di, dlabel in enumerate(pccfg.list_sites):
     print('Confidence intervals for '+dlabel)
     if pccfg.calc_errors:
+        COV_W = OBSJAC.columns(di, free=True)
+        if OBSJAC.shape[0] > 0:
+            if pccfg.is_jax:
+                COV_W = solve_triangular(K_CHOL, COV_W, lower=True)
+            else:
+                # In place: W^T = A^T L^-T is solved on A^T, Fortran-contiguous.
+                COV_W = np.transpose(dtrsm(1., np.asfortranarray(K_CHOL), np.transpose(COV_W),
+                                           side=1, lower=1, trans_a=1, overwrite_b=1))
+        D[dlabel].cov_w = COV_W
+        COV_W = None
         D[dlabel].sigma()
-    D[dlabel].cov_w = None
-COV_W = None
+        D[dlabel].cov_w = None
+OBSJAC = None
+K_CHOL = None
 
 # Final display and output
 print('Figures, outliers detection and saving')
