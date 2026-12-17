@@ -26,6 +26,7 @@ import math as m
 import numpy as np
 import matplotlib.pyplot as mpl
 from scipy.optimize import least_squares
+from scipy.optimize import brentq
 from scipy.sparse.linalg import LinearOperator
 from scipy import stats
 import pccfg
@@ -301,6 +302,97 @@ def jacobian_obs():
     return obsjac
 
 
+def optimize_tr_woodbury(var, max_iter=500):
+    """Trust-region Gauss-Newton optimization with exact steps (Woodbury identity).
+
+    The residuals are r = [var; r_obs(var)], so the Jacobian is J = [I; A],
+    with A (m x n) the Jacobian of the observation residuals, m << n.
+    The trust-region subproblem min |r + J step| subject to |step| <= radius
+    is solved exactly: step(lam) = -((1+lam) I_n + A^T A)^-1 g, with
+    g = J^T r = var + A^T r_obs and lam >= 0 the smallest value such that
+    |step| <= radius. With the eigendecomposition A A^T = U diag(s) U^T
+    (an m x m matrix, computed once per Jacobian) and q = U^T A g:
+        step(lam) = -(g - A^T U diag(1/(1+lam+s)) q) / (1+lam)
+        |step|^2 (1+lam)^2 = |g|^2 - 2 sum q^2/(1+lam+s) + sum s q^2/(1+lam+s)^2
+    so that lam is found by a scalar root finding.
+    Radius update and termination as in scipy's least_squares (trf), with
+    ftol = xtol = gtol = pccfg.tol.
+    """
+    tol = pccfg.tol
+    resi = residuals(var)
+    cost = dot(resi, resi)/2
+    nfev = 1
+    radius = np.linalg.norm(var)
+    if radius == 0:
+        radius = 1.
+    termination = 'The maximum number of iterations is exceeded.'
+    print(f"{'Iteration':>10s} {'nfev':>6s} {'Cost':>14s} {'Cost reduction':>15s}"
+          f" {'Step norm':>11s} {'Optimality':>11s} {'Radius':>10s} {'ratio':>7s}")
+    jac_current = False
+    for iteration in range(max_iter):
+        if not jac_current:
+            obsjac = jacobian_obs()
+            grad = var + dot(np.transpose(obsjac), resi[OBS_ROWS])
+            optimality = np.max(np.abs(grad))
+            if optimality < tol:
+                termination = '`gtol` termination condition is satisfied.'
+                break
+            eig_s, eig_u = np.linalg.eigh(dot(obsjac, np.transpose(obsjac)))
+            eig_s = np.maximum(eig_s, 0.)
+            q_vec = dot(np.transpose(eig_u), dot(obsjac, grad))
+            grad2 = dot(grad, grad)
+            jac_current = True
+
+        def step_norm2(lam):
+            den = 1.+lam+eig_s
+            return max(grad2 - 2.*np.sum(q_vec**2/den) + np.sum(eig_s*q_vec**2/den**2), 0.) \
+                / (1.+lam)**2
+
+        if step_norm2(0.) <= radius**2:
+            lam = 0.
+        else:
+            # |step(lam)| decreases with lam and |step(lam)| <= |g|/(1+lam)
+            lam_hi = np.sqrt(grad2)/radius
+            lam = brentq(lambda l: 1./np.sqrt(step_norm2(l)) - 1./radius, 0., lam_hi,
+                         xtol=1e-12, rtol=1e-10)
+        step = -(grad - dot(np.transpose(obsjac),
+                            dot(eig_u, q_vec/(1.+lam+eig_s)))) / (1.+lam)
+        step_norm = np.linalg.norm(step)
+        a_step = dot(obsjac, step)
+        predicted = -(dot(grad, step) + (dot(step, step) + dot(a_step, a_step))/2)
+        var_new = var + step
+        resi_new = residuals(var_new)
+        nfev = nfev + 1
+        cost_new = dot(resi_new, resi_new)/2
+        cost_reduction = cost - cost_new
+        ratio = cost_reduction/predicted if predicted > 0 else 0.
+        if ratio < 0.25:
+            radius = 0.25 * step_norm
+        elif ratio > 0.75 and lam > 0.:
+            radius = 2. * radius
+        print(f"{iteration+1:10d} {nfev:6d} {min(cost, cost_new):14.6e} {cost_reduction:15.6e}"
+              f" {step_norm:11.4e} {optimality:11.4e} {radius:10.3e} {ratio:7.3f}")
+        if cost_reduction > 0:
+            x_norm = np.linalg.norm(var)
+            var, resi, cost = var_new, resi_new, cost_new
+            jac_current = False
+            if cost_reduction < tol * cost and ratio > 0.25:
+                termination = '`ftol` termination condition is satisfied.'
+                break
+            if step_norm < tol * (tol + x_norm):
+                termination = '`xtol` termination condition is satisfied.'
+                break
+        elif step_norm < tol * (tol + np.linalg.norm(var)):
+            termination = '`xtol` termination condition is satisfied.'
+            break
+    print(termination)
+    print(f'Function evaluations {nfev}, final cost {cost:.4e}, '
+          f'first-order optimality {optimality:.2e}.')
+    # Leave the model in the state of the returned variables.
+    residuals(var)
+    return var
+
+
 def jacobian_semi_adjoint(var):
 
     jac = jacobian_blocks()
@@ -547,6 +639,13 @@ if pccfg.opt_method == "trf" or pccfg.opt_method == 'lm':
     else:
         OBSJAC = np.asarray(OptimizeResult.jac)[OBS_ROWS, :]
     OptimizeResult = None
+elif pccfg.opt_method == 'tr_woodbury':
+    print('Optimization by: trust region with exact Woodbury steps')
+    VARIABLES = optimize_tr_woodbury(VARIABLES)
+    pcprint('Optimized cost function: ' + str(cost_function(VARIABLES)))
+    pcprint('Optimization execution time: ' + str(time.perf_counter() - START_TIME_OPT) + ' seconds')
+    print('Calculating observation Jacobian matrix.')
+    OBSJAC = jacobian_obs()
 elif pccfg.opt_method == 'none':
     print('No optimization')
     VARIABLES = np.zeros(np.size(VARIABLES))

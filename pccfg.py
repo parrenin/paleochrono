@@ -11,7 +11,7 @@ import yaml
 
 ##Default Parameters
 list_sites = []
-opt_method = 'trf'  #leastsq, leastsq-parallel, none
+opt_method = 'trf'  #trf, lm, tr_woodbury (trust region with exact steps, fast), leastsq, leastsq-parallel, none
 is_parallel = False
 is_analytical_jacobian = True
 jacobian = 'semi_adjoint'
