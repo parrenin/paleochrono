@@ -47,6 +47,8 @@ It uses a lower resolution than the official AICC2023 experiment so that it runs
 - `Hulu_MSL` : is an experiment directory used in the Paleochrono-1.1 article for only the Hulu/MSL speleothem.
 It is a simple example that you can follow when you date only one record from a simple archive.
 - `EN18208` and `EN18218` : are two one-site experiments with C14 ages.
+- `tests` : contains scripts to check that a modification of the code does not change the results
+(see the section on non-regression tests below).
 
 What do I need to run paleochrono?
 ----------------------------------
@@ -107,7 +109,7 @@ In each site directory, you have the following output files:
 uncertainties of the three input variables (accumulation, LID and thinning) and of the output
  variables (ice age, air age, Δdepth, etc.). The header in the file tells you which column is which
  variable.
-- `restart.txt`: is a restart file, which can be used to start an optimization experiment from the
+- `restart.bin`: is a restart file, which can be used to start an optimization experiment from the
 result of a previous optimization experiment, for a faster convergence.
 - `deposition.pdf`: is the deposition rate figure
 - `deposition_log.pdf`: is the deposition rate figure with a log scale
@@ -221,12 +223,39 @@ It contains the list of sites, the optimization method to be used and some setti
 It is where you define the names of your sites.
 Have a look at the file `AICC2023-Hulu/parameters.yml`, it is commented.
 
+The main parameters of the optimization are:
+- `opt_method`: the optimization method.
+  - `tr_woodbury` (default, recommended): a Gauss-Newton trust-region method where each step is
+  computed exactly, using the fact that the number of observations is usually much smaller than
+  the number of variables. It is fast and accurate.
+  - `trf`: the trust-region method of scipy's `least_squares`.
+  - `lm`: the Levenberg-Marquardt method of scipy's `least_squares` (small experiments only, as it
+  needs the full Jacobian matrix).
+  - `none`: no optimization, the prior scenario is used.
+- `tol` (default `1.e-8`): the tolerance for the termination of the optimization, on the relative
+reduction of the cost function, the relative size of the step and the gradient.
+With `tr_woodbury`, `1.e-8` gives ages within about 1e-4 (relative) of the optimum.
+Note that the model is not perfectly smooth (it uses linear interpolations), so the gradient
+cannot be made arbitrarily small.
+- `jacobian` (default `semi_adjoint`): how the Jacobian is computed with `trf` and `lm`.
+`tr_woodbury` always uses the analytical Jacobian.
+- `tr_solver` (default `lsmr`) and `tr_options` (default `{'atol': 1.e-9, 'btol': 1.e-9}`): the
+solver of the linear systems of `trf` and its options. With `lsmr`, the tolerances of `tr_options`
+need to be tight for the optimizer to converge to the optimum.
+
 
 What is the structure of a site `parameters.yml` file?
 ---------------------------------------------------------
 
 It defines age at the top of the core, the unthinned depth at the top of the core, the age equation grid, the correction functions grids and the type of representation of the prior accu scenario (linear or staircase). You can also define other parameters that are used to defined the covariance matrices of the priors.
 Have a look at the files `AICC2023-Hulu/EDC/parameters.yml`, it is commented.
+
+The `chol_storage` parameter (default `auto`) defines how the Cholesky factors of the prior
+correlation matrices are stored. When the correlation functions vanish beyond a short distance,
+these factors are banded and can be stored as sparse matrices, which saves memory and time at
+high resolution. With `auto`, the banded storage is used when the band is narrow enough,
+`dense` always uses dense matrices and `banded` always uses the banded storage (an error is raised
+if the correlation does not vanish).
 
 How do I use the C14 calibration?
 ---------------------------------
@@ -284,6 +313,35 @@ self.icemarkers_correlation=k*np.ones((np.shape(self.icemarkers_correlation)))+(
 
 Don't forget that if you find the use of python and the Paleochrono internal variables too difficult, you can define your correlation matrices outside paleochrono and import them here by using for example the `np.loadtxt` function.
 
+
+How to check that a modification of the code does not change the results?
+-------------------------------------------------------------------------
+
+Two scripts are provided in the `tests` directory. Run them from the paleochrono directory.
+
+`tests/regression.py` runs experiments with the code of the working directory and with the code of
+a git revision (by default `HEAD`, the last commit), on copies of the experiments in a temporary
+directory, and compares their outputs:
+```
+python tests/regression.py
+python tests/regression.py Hulu_MSL AICC2023-LowRes --ref master --jacobian
+```
+By default it uses the `Hulu_MSL`, `AICC2023-tuning`, `AICC2023-LowRes` and `AICC2023-Hulu`
+experiments, which takes a few minutes.
+It reports whether the outputs are bit-identical or, if not, their maximum differences: ages
+(relative, the test fails above `--tol-age`, default 1e-3) and other outputs such as the
+uncertainties (relative, the test fails above `--tol-other`, default 5e-2). It also reports the
+final cost, the run time and the memory used by both versions.
+Small differences are expected when the order of the floating-point operations changes, because
+the optimizer amplifies them.
+
+`tests/jacobian_check.py` compares the analytical Jacobian of the observation residuals to finite
+differences, for each site and each site pair (it is also run by `regression.py --jacobian`):
+```
+python tests/jacobian_check.py AICC2023-Hulu
+```
+The relative errors should be around 1e-8; an error above 1e-6 reveals a wrong derivative.
+Use it when you modify the model or its Jacobian.
 
 What to do if something goes wrong?
 -----------------------------------
