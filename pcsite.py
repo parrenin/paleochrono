@@ -906,7 +906,16 @@ class Site(object):
                 store('delta_age', row, age_vec-airage_vec)
 
         if self.archive == 'icecore':
-            
+
+            # ice_equiv_depth and airage are linear interpolations: their exact
+            # derivatives use the slopes of udepth and age on the segment of the
+            # depth grid which contains ice_equiv_depth.
+            segment = np.clip(np.searchsorted(self.depth, self.ice_equiv_depth, side='right')-1,
+                              0, len(self.depth)-2)
+            undefined = np.isnan(self.ice_equiv_depth)
+            tau_dens_ie = np.where(undefined, np.nan, (self.tau/self.dens)[segment])
+            agedens_ie = np.where(undefined, np.nan, self.agedens[segment])
+
             for i in range(len(self.corr_tau)):
 
                 row = 1+len(self.corr_a)+i
@@ -917,12 +926,10 @@ class Site(object):
                 
                 thin_vec = -corr_tau_jac_row * self.dens/self.tau
                 udepth_vec = np.cumsum(np.concatenate((np.array([0]), self.depth_inter*thin_vec)))
-                delta_depth_vec = - interp(self.ice_equiv_depth, self.depth_mid,
-                                              self.tau/self.dens) * (udepth_vec - \
+                delta_depth_vec = - tau_dens_ie * (udepth_vec - \
                                             interp(self.ice_equiv_depth, self.depth, udepth_vec))
                 airage_vec = interp(self.ice_equiv_depth, self.depth, age_vec) \
-                                - pccfg.way* interp(self.ice_equiv_depth, self.depth_mid, self.agedens) * \
-                                delta_depth_vec
+                                - pccfg.way * agedens_ie * delta_depth_vec
                 store('airage', row, airage_vec)
                 store('delta_depth', row, delta_depth_vec)
                 store('icelayerthick', row, corr_tau_jac_row * self.icelayerthick)
@@ -937,11 +944,8 @@ class Site(object):
 
                 row = 1+len(self.corr_a)+len(self.corr_tau)+i
                 lid_vec = self.corr_lid_jac_row(i) * self.lid
-                delta_depth_vec = self.dens_firn * lid_vec * \
-                                    interp(self.ice_equiv_depth, self.depth_mid, 
-                                              self.tau/self.dens)
-                airage_vec = - pccfg.way*interp(self.ice_equiv_depth, self.depth_mid, 
-                                          self.agedens) * delta_depth_vec
+                delta_depth_vec = self.dens_firn * lid_vec * tau_dens_ie
+                airage_vec = - pccfg.way * agedens_ie * delta_depth_vec
                 store('airage', row, airage_vec)
                 store('delta_depth', row, delta_depth_vec)
                 store('lid', row, lid_vec)
