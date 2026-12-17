@@ -53,6 +53,7 @@ if pccfg.is_jax:
 else:
     from numpy import dot
     from scipy.linalg import solve_triangular
+    from scipy.linalg.blas import dtrsm
     from numpy.linalg import cholesky
 
 # Opening of output.txt file
@@ -282,23 +283,32 @@ def jacobian_obs():
     variables. The prior part of the Jacobian (the identity) is left out."""
     var_index = np.concatenate(([0], np.cumsum([np.size(D[dlab].variables)
                                                 for dlab in pccfg.list_sites])))
-    jac = jacobian_blocks()
-    obsjac = np.zeros((RESI_SIZE_TOT-VAR_SIZE, VAR_SIZE))
+    # First row of the residuals of each site (k, k) and site pair (j, k), j < k
+    first_row = {}
     row = 0
-    for i, dlab in enumerate(pccfg.list_sites):
-        obsjac[row:row+RESI_SIZE[i, i], var_index[i]:var_index[i+1]] = \
-            np.transpose(jac[i, i])
-        jac[i, i] = None
+    for i in range(len(pccfg.list_sites)):
+        first_row[i, i] = row
         row = row+RESI_SIZE[i, i]
-        for j, dlab2 in enumerate(pccfg.list_sites):
-            if j < i:
-                obsjac[row:row+RESI_SIZE[j, i], var_index[i]:var_index[i+1]] = \
-                    np.transpose(jac[j, i])
-                obsjac[row:row+RESI_SIZE[j, i], var_index[j]:var_index[j+1]] = \
-                    np.transpose(jac[i, j])
-                jac[j, i] = None
-                jac[i, j] = None
-                row = row+RESI_SIZE[j, i]
+        for j in range(i):
+            first_row[j, i] = row
+            row = row+RESI_SIZE[j, i]
+    obsjac = np.zeros((RESI_SIZE_TOT-VAR_SIZE, VAR_SIZE))
+
+    def fill(key, block, k):
+        """Put block (nb_variables of site k x nb_residuals of key) in obsjac."""
+        obsjac[first_row[key]:first_row[key]+RESI_SIZE[key],
+               var_index[k]:var_index[k+1]] = np.transpose(block)
+
+    # One site at a time, filling obsjac directly, to limit memory.
+    for k, dlabk in enumerate(pccfg.list_sites):
+        D[dlabk].corrected_jacobian(at_obs=True)
+        fill((k, k), D[dlabk].residuals_jacobian(), k)
+        for l, dlabl in enumerate(pccfg.list_sites):
+            if l < k:
+                fill((l, k), DC[dlabl+'-'+dlabk].residuals_jacobian2(), k)
+            elif l > k:
+                fill((k, l), DC[dlabk+'-'+dlabl].residuals_jacobian1(), k)
+        D[dlabk].corrected_jacobian_free()
     return obsjac
 
 
@@ -335,6 +345,7 @@ def optimize_tr_woodbury(var, max_iter=500):
     jac_current = False
     for iteration in range(max_iter):
         if not jac_current:
+            obsjac = None  # free the previous Jacobian before computing the new one
             obsjac = jacobian_obs()
             grad = var + dot(np.transpose(obsjac), resi[OBS_ROWS])
             optimality = np.max(np.abs(grad))
@@ -679,7 +690,13 @@ print('Woodbury factorisation of the posterior covariance matrix')
 if np.shape(OBSJAC)[0] > 0:
     K_CHOL = cholesky(dot(OBSJAC, np.transpose(OBSJAC)) +
                       np.eye(np.shape(OBSJAC)[0]))
-    COV_W = solve_triangular(K_CHOL, OBSJAC, lower=True)
+    if pccfg.is_jax:
+        COV_W = solve_triangular(K_CHOL, OBSJAC, lower=True)
+    else:
+        # In place, to avoid a second m x n matrix: W^T = A^T L^-T is solved
+        # on A^T, which is Fortran-contiguous.
+        COV_W = np.transpose(dtrsm(1., np.asfortranarray(K_CHOL), np.transpose(OBSJAC),
+                                   side=1, lower=1, trans_a=1, overwrite_b=1))
     K_CHOL = None
 else:
     COV_W = OBSJAC
