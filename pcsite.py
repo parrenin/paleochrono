@@ -846,7 +846,9 @@ class Site(object):
                 x_out, x_in, sigmap = self.corr_lid_jac_x, self.corr_lid_age, self.sigmap_corr_lid
             matrix, undefined = interp_matrix(x_out, x_in)
             sigmap = np.broadcast_to(np.asarray(sigmap, dtype=float), (len(x_in),))
-            cache[name] = (matrix @ scipy.sparse.diags(sigmap), undefined)
+            matrix = scipy.sparse.diags((~undefined).astype(float)) @ matrix @ \
+                scipy.sparse.diags(sigmap)
+            cache[name] = (matrix.tocsr(), undefined)
         matrix, undefined = cache[name]
         jac = matrix @ chol_columns(getattr(self, 'chol_'+name), start, stop)
         jac = jac.toarray() if scipy.sparse.issparse(jac) else np.asarray(jac)
@@ -877,6 +879,12 @@ class Site(object):
                 outputs = ['age', 'airage', 'delta_depth']
             else:
                 outputs = ['age']
+
+        if at_obs and set(outputs) <= {'age', 'airage', 'delta_depth'} and \
+                all(scipy.sparse.issparse(getattr(self, 'chol_'+name, None))
+                    for name in (['a', 'tau', 'lid'] if self.archive == 'icecore' else ['a'])):
+            self.corrected_jacobian_obs(outputs)
+            return
 
         sizes = {'age': len(self.age), 'accu': len(self.accu), 'agedens': len(self.agedens)}
         if self.archive == 'icecore':
@@ -995,6 +1003,109 @@ class Site(object):
             store('airage', row, airage)
             store('airagedens', row, way*np.diff(airage, axis=0)/depth_inter)
             store('delta_age', row, -airage)
+
+    def corr_jac_sparse(self, name):
+        """Derivative of a correction wrt all its variables, as a sparse matrix
+        (when the Cholesky factor is sparse), and the mask of its undefined rows."""
+        cache = self.__dict__.setdefault('corr_jac_cache', {})
+        if name not in cache:
+            self.corr_jac(name, 0, 1)  # builds the interpolation matrix
+            matrix, undefined = self.corr_interp[name]
+            cache[name] = ((matrix @ getattr(self, 'chol_'+name)).tocsc(), undefined)
+        return cache[name]
+
+    def corrected_jacobian_obs(self, outputs):
+        """Jacobian of age, airage and delta_depth at the observation depths.
+
+        Same result as corrected_jacobian(outputs, at_obs=True), but the
+        interpolations at the observation depths are applied first: the
+        cumulative sums along the depth then become small dense matrices
+        (nb_observations x depth grid), which multiply the sparse derivatives of
+        the corrections. This is much cheaper than calculating the derivatives
+        on the whole depth grid. Requires sparse (banded) Cholesky factors.
+        """
+        way = pccfg.way
+        depth_inter = self.depth_inter
+        nb_var = len(self.variables)
+        start_tau = 1+len(self.corr_a)
+        start_lid = start_tau+len(self.corr_tau) if self.archive == 'icecore' else nb_var
+
+        def diag(vec):
+            return scipy.sparse.diags(np.asarray(vec, dtype=float))
+
+        def through_cumsum(matrix):
+            """Dense G such that matrix @ cumsum0(x) = G @ x, where cumsum0(x)
+            is the cumulative sum of x starting with 0 (the age equation)."""
+            dense = matrix.toarray() if scipy.sparse.issparse(matrix) else matrix
+            return np.cumsum(dense[:, ::-1], axis=1)[:, ::-1][:, 1:]
+
+        def times(dense, scale, sparse):
+            """dense @ diag(scale) @ sparse, as a dense matrix."""
+            return np.asarray((sparse.T @ (dense*scale).T).T)
+
+        def nan_rows(matrix, mask):
+            """Rows of matrix which use a node where mask is True."""
+            if not mask.any():
+                return np.zeros(matrix.shape[0], dtype=bool)
+            return (abs(matrix) @ mask.astype(float)) > 0
+
+        jac = {}
+        weights = {}
+        for name in outputs:
+            weights[name] = interp_matrix(self.jac_depths[name], self.depth)[0]
+            jac[name] = np.zeros((nb_var, len(self.jac_depths[name])))
+
+        corr_a, undefined_a = self.corr_jac_sparse('a')
+        scale_a = -way*depth_inter*self.agedens
+
+        if 'age' in outputs:
+            g_age = through_cumsum(weights['age'])
+            jac['age'][0, :] = self.age_top_sigma
+            jac['age'][1:start_tau, :] = times(g_age, scale_a, corr_a).T
+            if self.archive == 'icecore':
+                corr_tau, _ = self.corr_jac_sparse('tau')
+                jac['age'][start_tau:start_lid, :] = times(g_age, scale_a, corr_tau).T
+
+        if self.archive == 'icecore' and ('airage' in outputs or 'delta_depth' in outputs):
+            corr_tau, _ = self.corr_jac_sparse('tau')
+            corr_lid, undefined_lid = self.corr_jac_sparse('lid')
+            ie_interp, undefined = interp_matrix(self.ice_equiv_depth, self.depth)
+            ie_interp = (diag(~undefined) @ ie_interp).tocsr()
+            segment = np.clip(np.searchsorted(self.depth, self.ice_equiv_depth, side='right')-1,
+                              0, len(self.depth)-2)
+            tau_dens_ie = np.where(undefined, 0., (self.tau/self.dens)[segment])
+            agedens_ie = np.where(undefined, 0., self.agedens[segment])
+            scale_thin = -depth_inter*self.dens/self.tau
+            # udepth - udepth(ice_equiv_depth)
+            minus_ie = scipy.sparse.identity(len(self.depth), format='csr') - ie_interp
+            lid_scale = self.dens_firn*tau_dens_ie*self.lid
+            # Nodes where the derivatives wrt corr_lid are undefined
+            bad = undefined | undefined_lid
+
+            if 'delta_depth' in outputs:
+                weight = weights['delta_depth']
+                g_dd = through_cumsum(weight @ diag(-tau_dens_ie) @ minus_ie)
+                jac['delta_depth'][start_tau:start_lid, :] = times(g_dd, scale_thin, corr_tau).T
+                jac['delta_depth'][start_lid:, :] = \
+                    np.asarray(((weight @ diag(lid_scale)) @ corr_lid).toarray()).T
+                jac['delta_depth'][start_tau:start_lid, nan_rows(weight, undefined)] = np.nan
+                jac['delta_depth'][start_lid:, nan_rows(weight, bad)] = np.nan
+
+            if 'airage' in outputs:
+                weight = weights['airage']
+                g_age_ie = through_cumsum(weight @ ie_interp)
+                g_thin = through_cumsum(weight @ diag(way*agedens_ie*tau_dens_ie) @ minus_ie)
+                jac['airage'][0, :] = self.age_top_sigma
+                jac['airage'][1:start_tau, :] = times(g_age_ie, scale_a, corr_a).T
+                jac['airage'][start_tau:start_lid, :] = (
+                    times(g_age_ie, scale_a, corr_tau) + times(g_thin, scale_thin, corr_tau)).T
+                jac['airage'][start_lid:, :] = np.asarray(
+                    ((weight @ diag(-way*agedens_ie*lid_scale)) @ corr_lid).toarray()).T
+                jac['airage'][1:start_lid, nan_rows(weight, undefined)] = np.nan
+                jac['airage'][start_lid:, nan_rows(weight, bad)] = np.nan
+
+        for name in outputs:
+            setattr(self, name+'_jac', jac[name])
 
     def corrected_jacobian_free(self):
         self.accu_jac = None
