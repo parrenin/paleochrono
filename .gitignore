@@ -224,3 +224,6 @@ __marimo__/
 
 # Output text files
 *output.txt
+
+# Restart files
+restart.bin
