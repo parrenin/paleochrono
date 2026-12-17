@@ -26,7 +26,7 @@ import math as m
 import numpy as np
 import matplotlib.pyplot as mpl
 from scipy.optimize import least_squares
-from scipy.optimize import brentq
+from scipy.linalg import cho_factor, cho_solve
 from scipy.sparse.linalg import LinearOperator
 from scipy import stats
 import pccfg
@@ -310,11 +310,15 @@ def optimize_tr_woodbury(var, max_iter=500):
     The trust-region subproblem min |r + J step| subject to |step| <= radius
     is solved exactly: step(lam) = -((1+lam) I_n + A^T A)^-1 g, with
     g = J^T r = var + A^T r_obs and lam >= 0 the smallest value such that
-    |step| <= radius. With the eigendecomposition A A^T = U diag(s) U^T
-    (an m x m matrix, computed once per Jacobian) and q = U^T A g:
-        step(lam) = -(g - A^T U diag(1/(1+lam+s)) q) / (1+lam)
-        |step|^2 (1+lam)^2 = |g|^2 - 2 sum q^2/(1+lam+s) + sum s q^2/(1+lam+s)^2
-    so that lam is found by a scalar root finding.
+    |step| <= radius. With K = A A^T (m x m, computed once per Jacobian),
+    b = A g, s = 1+lam and y = (s I_m + K)^-1 b (one Cholesky factorization):
+        step(lam) = -(g - A^T y) / s
+        |step|^2 s^2 = h(s) = |g|^2 - 2 b.y + y.K y
+        h'(s) = 2 y.y - 2 (K y).(s I_m + K)^-1 y
+    lam is found by Newton iterations on 1/|step(lam)| - 1/radius (Moré and
+    Sorensen), which is concave in lam so that, started from a lam below the
+    solution, the iterations increase monotonically towards it. They stop
+    when |step| is within 1% of the radius.
     Radius update and termination as in scipy's least_squares (trf), with
     ftol = xtol = gtol = pccfg.tol.
     """
@@ -337,26 +341,37 @@ def optimize_tr_woodbury(var, max_iter=500):
             if optimality < tol:
                 termination = '`gtol` termination condition is satisfied.'
                 break
-            eig_s, eig_u = np.linalg.eigh(dot(obsjac, np.transpose(obsjac)))
-            eig_s = np.maximum(eig_s, 0.)
-            q_vec = dot(np.transpose(eig_u), dot(obsjac, grad))
+            kmat = dot(obsjac, np.transpose(obsjac))
+            b_vec = dot(obsjac, grad)
             grad2 = dot(grad, grad)
             jac_current = True
-
-        def step_norm2(lam):
-            den = 1.+lam+eig_s
-            return max(grad2 - 2.*np.sum(q_vec**2/den) + np.sum(eig_s*q_vec**2/den**2), 0.) \
-                / (1.+lam)**2
-
-        if step_norm2(0.) <= radius**2:
             lam = 0.
-        else:
-            # |step(lam)| decreases with lam and |step(lam)| <= |g|/(1+lam)
-            lam_hi = np.sqrt(grad2)/radius
-            lam = brentq(lambda l: 1./np.sqrt(step_norm2(l)) - 1./radius, 0., lam_hi,
-                         xtol=1e-12, rtol=1e-10)
-        step = -(grad - dot(np.transpose(obsjac),
-                            dot(eig_u, q_vec/(1.+lam+eig_s)))) / (1.+lam)
+        # After a rejected step the radius is smaller than the last step norm,
+        # so the last lam is still below the solution: start from it.
+
+        def solve(lam):
+            mmat = kmat.copy()
+            mmat.flat[::len(mmat)+1] += 1.+lam
+            factor = cho_factor(mmat, overwrite_a=True, check_finite=False)
+            y_vec = cho_solve(factor, b_vec, check_finite=False)
+            k_y = dot(kmat, y_vec)
+            h_val = max(grad2 - 2.*dot(b_vec, y_vec) + dot(y_vec, k_y), 1e-300)
+            return factor, y_vec, k_y, h_val
+
+        factor, y_vec, k_y, h_val = solve(lam)
+        for _ in range(20):
+            s_val = 1.+lam
+            norm2 = h_val/s_val**2
+            if norm2 <= radius**2*1.0201 and (lam == 0. or norm2 >= radius**2*0.9801):
+                break
+            dh_val = 2.*dot(y_vec, y_vec) \
+                - 2.*dot(k_y, cho_solve(factor, y_vec, check_finite=False))
+            dnorm2 = dh_val/s_val**2 - 2.*h_val/s_val**3
+            phi = 1./np.sqrt(norm2) - 1./radius
+            dphi = -0.5*norm2**-1.5*dnorm2
+            lam = max(lam - phi/dphi, 0.)
+            factor, y_vec, k_y, h_val = solve(lam)
+        step = -(grad - dot(np.transpose(obsjac), y_vec)) / (1.+lam)
         step_norm = np.linalg.norm(step)
         a_step = dot(obsjac, step)
         predicted = -(dot(grad, step) + (dot(step, step) + dot(a_step, a_step))/2)
