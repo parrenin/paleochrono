@@ -4,7 +4,7 @@
 Usage (from the paleochrono directory):
     python tests/regression.py [experiments ...] [--ref REV] [--jacobian]
 
-Each experiment (by default Hulu_MSL, AICC2023-tuning, AICC2023-LowRes and
+Each experiment (by default Hulu_MSL, AICC2023-tuning, AICC2023 and
 AICC2023-Hulu) is run twice on copies in a temporary directory, with the same
 data: once with the code of the working directory and once with the code of
 the git revision REV (default HEAD, i.e. the last commit). The experiment
@@ -40,7 +40,7 @@ import subprocess
 import numpy as np
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DEFAULT_EXPERIMENTS = ['Hulu_MSL', 'AICC2023-tuning', 'AICC2023-LowRes', 'AICC2023-Hulu']
+DEFAULT_EXPERIMENTS = ['Hulu_MSL', 'AICC2023-tuning', 'AICC2023', 'AICC2023-Hulu']
 CODE_FILES = ['paleochrono.py', 'pccfg.py', 'pcmath.py', 'pcsite.py', 'pcsitepair.py']
 NOT_TESTED = ('airlayerthick', 'sigma_airlayerthick')
 

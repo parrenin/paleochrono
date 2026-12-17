@@ -40,10 +40,10 @@ In the downloaded folder, you will find the following files:
 - `convert_exp_header_in_txt.py` : is a python script to convert an old experiment to the new format with name columns for .txt files
 - `AICC2023-Hulu`		: is an example experiment directory: it contains all the necessary
 numerical settings, prior information and observations for the different ice cores in the AICC2023
-dating experiment and for the MSD and MSL Hulu speleothem. It takes a few minutes to run an a recent
-computer.
-- `AICC2023-LowRes` : is the experiment directory used to create the AICC2023 ice core chronology.
-It uses a lower resolution than the official AICC2023 experiment so that it runs faster.
+dating experiment and for the MSD and MSL Hulu speleothem. It takes less than a minute to run on a
+recent computer.
+- `AICC2023` : is the experiment directory used to create the AICC2023 ice core chronology.
+It takes about one minute to run on a recent laptop.
 - `Hulu_MSL` : is an experiment directory used in the Paleochrono-1.1 article for only the Hulu/MSL speleothem.
 It is a simple example that you can follow when you date only one record from a simple archive.
 - `EN18208` and `EN18218` : are two one-site experiments with C14 ages.
@@ -324,9 +324,9 @@ a git revision (by default `HEAD`, the last commit), on copies of the experiment
 directory, and compares their outputs:
 ```
 python tests/regression.py
-python tests/regression.py Hulu_MSL AICC2023-LowRes --ref master --jacobian
+python tests/regression.py Hulu_MSL AICC2023 --ref master --jacobian
 ```
-By default it uses the `Hulu_MSL`, `AICC2023-tuning`, `AICC2023-LowRes` and `AICC2023-Hulu`
+By default it uses the `Hulu_MSL`, `AICC2023-tuning`, `AICC2023` and `AICC2023-Hulu`
 experiments, which takes a few minutes.
 It reports whether the outputs are bit-identical or, if not, their maximum differences: ages
 (relative, the test fails above `--tol-age`, default 1e-3) and other outputs such as the
