@@ -836,6 +836,16 @@ class Site(object):
         of the correction function: its interpolation matrix, scaled by sigmap,
         is computed once and kept.
         """
+        matrix, undefined = self.corr_interp_matrix(name)
+        jac = matrix @ chol_columns(getattr(self, 'chol_'+name), start, stop)
+        jac = jac.toarray() if scipy.sparse.issparse(jac) else np.asarray(jac)
+        jac[undefined, :] = np.nan
+        return jac
+
+    def corr_interp_matrix(self, name):
+        """Interpolation matrix of correction name ('a', 'tau' or 'lid') on the
+        grid where it is applied, scaled by sigmap (rows of undefined nodes set
+        to 0), and the mask of these undefined nodes. Computed once and kept."""
         cache = self.__dict__.setdefault('corr_interp', {})
         if name not in cache:
             if name == 'a':
@@ -849,11 +859,122 @@ class Site(object):
             matrix = scipy.sparse.diags((~undefined).astype(float)) @ matrix @ \
                 scipy.sparse.diags(sigmap)
             cache[name] = (matrix.tocsr(), undefined)
-        matrix, undefined = cache[name]
-        jac = matrix @ chol_columns(getattr(self, 'chol_'+name), start, stop)
-        jac = jac.toarray() if scipy.sparse.issparse(jac) else np.asarray(jac)
-        jac[undefined, :] = np.nan
-        return jac
+        return cache[name]
+
+    def corr_apply(self, name, directions):
+        """Perturbation of correction name ('a', 'tau' or 'lid'), on the grid
+        where it is applied, for perturbations of its variables given as the
+        columns of directions (corr_jac(name, 0, nb) @ directions)."""
+        matrix, undefined = self.corr_interp_matrix(name)
+        chol = getattr(self, 'chol_'+name)
+        corr = matrix @ np.asarray(chol @ directions)
+        corr[undefined, :] = np.nan
+        return corr
+
+    def ie_slopes(self):
+        """Interpolation matrix at ice_equiv_depth, its undefined mask, and the
+        slopes of udepth (tau/dens) and age (agedens) on the segment of the
+        depth grid which contains ice_equiv_depth, as columns (NaN where
+        ice_equiv_depth is undefined): the exact derivatives of the linear
+        interpolations of the air age."""
+        ie_interp, undefined = interp_matrix(self.ice_equiv_depth, self.depth)
+        segment = np.clip(np.searchsorted(self.depth, self.ice_equiv_depth, side='right')-1,
+                          0, len(self.depth)-2)
+        tau_dens_ie = np.where(undefined, np.nan, (self.tau/self.dens)[segment])
+        agedens_ie = np.where(undefined, np.nan, self.agedens[segment])
+        return ie_interp, undefined, tau_dens_ie.reshape(-1, 1), agedens_ie.reshape(-1, 1)
+
+    def tangent_linear(self, outputs, ie=None, top=None, corr_a=None, corr_tau=None,
+                       corr_lid=None):
+        """Tangent linear model: perturbations of some outputs of the corrected
+        model, for several perturbations of the inputs at once.
+
+        top is a row (1 x k) of perturbations of age_top; corr_a, corr_tau and
+        corr_lid are the perturbations (n x k) of the corrections on the grids
+        where they are applied (see corr_jac and corr_apply). Each of them can
+        be None (no perturbation). ie is the result of ie_slopes() (needed for
+        the air outputs of ice cores). Returns a dict of the perturbations
+        (len(output) x k) of the outputs asked for which are perturbed.
+        """
+        icecore = self.archive == 'icecore'
+        way = pccfg.way
+        depth_inter = self.depth_inter.reshape(-1, 1)
+        result = {}
+
+        def column(vec):
+            return np.reshape(vec, (-1, 1))
+
+        def need(*names):
+            return any(name in outputs for name in names)
+
+        def add(name, block):
+            if name in outputs:
+                result[name] = block if name not in result else result[name] + block
+
+        def cumsum0(block):
+            """Cumulative sum along the depth, starting with a 0 row."""
+            return np.concatenate((np.zeros((1, np.shape(block)[1])),
+                                   np.cumsum(block, axis=0)))
+
+        agedens = None
+        if corr_a is not None:
+            add('accu', corr_a * column(self.accu))
+            agedens = - corr_a * column(self.agedens)
+            if icecore:
+                add('icelayerthick', corr_a * column(self.icelayerthick))
+        if corr_tau is not None:
+            add('icelayerthick', corr_tau * column(self.icelayerthick))
+            add('tau', corr_tau * column(self.tau))
+            agedens_tau = - corr_tau * column(self.agedens)
+            agedens = agedens_tau if agedens is None else agedens + agedens_tau
+        if agedens is not None:
+            add('agedens', agedens)
+        if corr_lid is not None:
+            lid = corr_lid * column(self.lid)
+            add('lid', lid)
+
+        age = None
+        if agedens is not None and need('age', 'airage', 'airagedens', 'delta_age'):
+            age = way * cumsum0(depth_inter*agedens)
+        airage = None
+        if icecore and need('airage', 'delta_depth', 'airagedens', 'delta_age'):
+            ie_interp, undefined, tau_dens_ie, agedens_ie = ie
+
+            def at_ie(block):
+                block = ie_interp @ block
+                block[undefined, :] = np.nan
+                return block
+
+            delta_depth = None
+            if corr_tau is not None:
+                udepth = cumsum0(-depth_inter * corr_tau * column(self.dens/self.tau))
+                delta_depth = - tau_dens_ie * (udepth - at_ie(udepth))
+            if corr_lid is not None:
+                delta_depth_lid = column(self.dens_firn) * lid * tau_dens_ie
+                delta_depth = delta_depth_lid if delta_depth is None \
+                    else delta_depth + delta_depth_lid
+            if delta_depth is not None:
+                add('delta_depth', delta_depth)
+            if need('airage', 'airagedens', 'delta_age'):
+                if age is not None:
+                    airage = at_ie(age)
+                if delta_depth is not None:
+                    airage_dd = - way * agedens_ie * delta_depth
+                    airage = airage_dd if airage is None else airage + airage_dd
+        if airage is not None:
+            add('airagedens', way*np.diff(airage, axis=0)/depth_inter)
+            add('delta_age', -airage if age is None else age-airage)
+        if age is not None:
+            add('age', age)
+        if airage is not None:
+            add('airage', airage)
+        # age_top shifts the ice and air ages, not their differences.
+        if top is not None:
+            top = np.reshape(top, (1, -1))
+            add('age', np.ones((len(self.age), 1)) * top)
+            if icecore:
+                add('airage', np.ones((len(self.airage), 1)) * top)
+        return result
 
     def corrected_jacobian(self, outputs=None, at_obs=False):
         """Calculate the Jacobian of some outputs of the corrected model.
@@ -900,117 +1021,35 @@ class Site(object):
         for name in outputs:
             setattr(self, name+'_jac', np.zeros((len(self.variables), sizes[name])))
 
-        def store(name, start, block):
-            """Store the derivatives block (one column per variable) of output
-            name wrt the variables start:start+block.shape[1]."""
-            if name in outputs:
+        def store(blocks, start):
+            """Store the derivatives blocks (one column per variable) of the
+            outputs wrt the variables start:start+nb_columns."""
+            for name, block in blocks.items():
                 if at_obs:
                     block = obs_interp[name] @ block
                 getattr(self, name+'_jac')[start:start+np.shape(block)[1], :] = \
                     np.transpose(block)
 
-        def need(*names):
-            """Whether one of the outputs names is asked for."""
-            return any(name in outputs for name in names)
-
-        def column(vec):
-            """Vector as a column, to scale the rows of a block."""
-            return np.reshape(vec, (-1, 1))
-
-        def cumsum0(block):
-            """Cumulative sum of a block along the depth, starting with a 0 row."""
-            return np.concatenate((np.zeros((1, np.shape(block)[1])),
-                                   np.cumsum(block, axis=0)))
-
         # Blocks of variables, of at most ~1e6 matrix elements on the depth grid.
         chunk = max(1, 1000000 // len(self.depth))
-        way = pccfg.way
-        depth_inter = column(self.depth_inter)
-
-        store('age', 0, self.age_top_sigma * np.ones((len(self.age), 1)))
-        if self.archive == 'icecore':
-            store('airage', 0, self.age_top_sigma * np.ones((len(self.airage), 1)))
-            # ice_equiv_depth and airage are linear interpolations: their exact
-            # derivatives use the slopes of udepth and age on the segment of the
-            # depth grid which contains ice_equiv_depth.
-            ie_interp, undefined = interp_matrix(self.ice_equiv_depth, self.depth)
-
-            def at_ie(block):
-                """Interpolation of a block at ice_equiv_depth."""
-                block = ie_interp @ block
-                block[undefined, :] = np.nan
-                return block
-
-            segment = np.clip(np.searchsorted(self.depth, self.ice_equiv_depth, side='right')-1,
-                              0, len(self.depth)-2)
-            tau_dens_ie = column(np.where(undefined, np.nan, (self.tau/self.dens)[segment]))
-            agedens_ie = column(np.where(undefined, np.nan, self.agedens[segment]))
-
-        for start in range(0, len(self.corr_a), chunk):
-            stop = min(start+chunk, len(self.corr_a))
-            row = 1+start
-            corr = self.corr_jac('a', start, stop)
-            store('accu', row, corr * column(self.accu))
-            agedens = - corr * column(self.agedens)
-            store('agedens', row, agedens)
-            if not need('age', 'airage', 'airagedens', 'delta_age', 'icelayerthick'):
-                continue
-            age = way * cumsum0(depth_inter*agedens)
-            store('age', row, age)
-            if self.archive == 'icecore':
-                store('icelayerthick', row, corr * column(self.icelayerthick))
-                if need('airage', 'airagedens', 'delta_age'):
-                    airage = at_ie(age)
-                    store('airage', row, airage)
-                    store('airagedens', row, way*np.diff(airage, axis=0)/depth_inter)
-                    store('delta_age', row, age-airage)
-
-        if self.archive != 'icecore':
-            return
-
-        for start in range(0, len(self.corr_tau), chunk):
-            stop = min(start+chunk, len(self.corr_tau))
-            row = 1+len(self.corr_a)+start
-            corr = self.corr_jac('tau', start, stop)
-            store('icelayerthick', row, corr * column(self.icelayerthick))
-            store('tau', row, corr * column(self.tau))
-            agedens = -corr * column(self.agedens)
-            store('agedens', row, agedens)
-            if not need('age', 'airage', 'delta_depth', 'airagedens', 'delta_age'):
-                continue
-            age = way * cumsum0(depth_inter*agedens)
-            store('age', row, age)
-            if not need('airage', 'delta_depth', 'airagedens', 'delta_age'):
-                continue
-            udepth = cumsum0(-depth_inter * corr * column(self.dens/self.tau))
-            delta_depth = - tau_dens_ie * (udepth - at_ie(udepth))
-            store('delta_depth', row, delta_depth)
-            airage = at_ie(age) - way * agedens_ie * delta_depth
-            store('airage', row, airage)
-            store('airagedens', row, way*np.diff(airage, axis=0)/depth_inter)
-            store('delta_age', row, age-airage)
-
-        for start in range(0, len(self.corr_lid), chunk):
-            stop = min(start+chunk, len(self.corr_lid))
-            row = 1+len(self.corr_a)+len(self.corr_tau)+start
-            lid = self.corr_jac('lid', start, stop) * column(self.lid)
-            store('lid', row, lid)
-            if not need('airage', 'delta_depth', 'airagedens', 'delta_age'):
-                continue
-            delta_depth = column(self.dens_firn) * lid * tau_dens_ie
-            store('delta_depth', row, delta_depth)
-            airage = - way * agedens_ie * delta_depth
-            store('airage', row, airage)
-            store('airagedens', row, way*np.diff(airage, axis=0)/depth_inter)
-            store('delta_age', row, -airage)
+        ie = self.ie_slopes() if self.archive == 'icecore' else None
+        store(self.tangent_linear(outputs, ie, top=np.array([[self.age_top_sigma]])), 0)
+        row = 1
+        for name in (['a', 'tau', 'lid'] if self.archive == 'icecore' else ['a']):
+            size = len(getattr(self, 'corr_'+name))
+            for start in range(0, size, chunk):
+                stop = min(start+chunk, size)
+                store(self.tangent_linear(outputs, ie, **{'corr_'+name:
+                                                         self.corr_jac(name, start, stop)}),
+                      row+start)
+            row = row+size
 
     def corr_jac_sparse(self, name):
         """Derivative of a correction wrt all its variables, as a sparse matrix
         (when the Cholesky factor is sparse), and the mask of its undefined rows."""
         cache = self.__dict__.setdefault('corr_jac_cache', {})
         if name not in cache:
-            self.corr_jac(name, 0, 1)  # builds the interpolation matrix
-            matrix, undefined = self.corr_interp[name]
+            matrix, undefined = self.corr_interp_matrix(name)
             cache[name] = ((matrix @ getattr(self, 'chol_'+name)).tocsc(), undefined)
         return cache[name]
 
@@ -1421,12 +1460,49 @@ class Site(object):
         var = np.einsum('ij,ij->j', jac, jac) - np.einsum('ij,ij->j', w_jac, w_jac)
         return np.sqrt(np.maximum(var, 0.))
 
-    def output_sigma(self, name):
-        """Posterior standard deviation of output name of the corrected model."""
-        self.corrected_jacobian(outputs=[name])
-        sigma = self.post_sigma(getattr(self, name+'_jac'))
-        self.corrected_jacobian_free()
-        return sigma
+    def outputs_sigma(self, outputs):
+        """Posterior standard deviations of outputs of the corrected model.
+
+        With J the Jacobian of an output (one row per variable) and W =
+        self.cov_w, its posterior variance is diag(J^T J) - diag((W J)^T (W J)).
+        The rows of J^T are obtained by the tangent linear model applied to the
+        unit perturbations of the variables, and the rows of (W J)^T by the
+        tangent linear model applied to the rows of W: no Jacobian matrix and no
+        product with W is formed, and all outputs are calculated together.
+        Returns a dict of the standard deviations.
+        """
+        icecore = self.archive == 'icecore'
+        names = ['a', 'tau', 'lid'] if icecore else ['a']
+        ie = self.ie_slopes() if icecore else None
+        chunk = max(1, 1000000 // len(self.depth))
+        variance = {}
+
+        def accumulate(blocks, sign):
+            for name, block in blocks.items():
+                variance[name] = variance.get(name, 0.) + \
+                    sign * np.einsum('ij,ij->i', block, block)
+
+        # Prior variance: unit perturbations of the variables.
+        accumulate(self.tangent_linear(outputs, ie, top=np.array([[self.age_top_sigma]])), 1.)
+        for name in names:
+            size = len(getattr(self, 'corr_'+name))
+            for start in range(0, size, chunk):
+                stop = min(start+chunk, size)
+                accumulate(self.tangent_linear(outputs, ie, **{'corr_'+name:
+                                                              self.corr_jac(name, start, stop)}),
+                           1.)
+        # Variance reduction: perturbations along the rows of W.
+        for start in range(0, np.shape(self.cov_w)[0], chunk):
+            directions = np.transpose(self.cov_w[start:start+chunk, :])
+            corr = {}
+            row = 1
+            for name in names:
+                size = len(getattr(self, 'corr_'+name))
+                corr['corr_'+name] = self.corr_apply(name, directions[row:row+size, :])
+                row = row+size
+            accumulate(self.tangent_linear(outputs, ie, top=self.age_top_sigma*directions[0, :],
+                                           **corr), -1.)
+        return {name: np.sqrt(np.maximum(variance[name], 0.)) for name in outputs}
 
     def sigma(self):
         """Calculate the error of various variables."""
@@ -1467,19 +1543,13 @@ class Site(object):
             jacob = None
 
         else:
-            # One output at a time, so that only one Jacobian matrix is in memory.
-            self.sigma_accu = self.output_sigma('accu')
-            self.sigma_age = self.output_sigma('age')
-            self.sigma_agedens = self.output_sigma('agedens')
-
+            outputs = ['accu', 'age', 'agedens']
             if self.archive == 'icecore':
-                self.sigma_airage = self.output_sigma('airage')
-                self.sigma_delta_depth = self.output_sigma('delta_depth')
-                self.sigma_icelayerthick = self.output_sigma('icelayerthick')
-                self.sigma_tau = self.output_sigma('tau')
-                self.sigma_lid = self.output_sigma('lid')
-                self.sigma_delta_age = self.output_sigma('delta_age')
-                self.sigma_airagedens = self.output_sigma('airagedens')
+                outputs = outputs + ['airage', 'delta_depth', 'icelayerthick', 'tau', 'lid',
+                                     'delta_age', 'airagedens']
+            for name, sigma in self.outputs_sigma(outputs).items():
+                setattr(self, 'sigma_'+name, sigma)
+            if self.archive == 'icecore':
                 self.sigma_airlayerthick = self.sigma_airagedens / self.airagedens**2
 
         self.sigma_accu_model = interp((self.age_model[1:]+self.age_model[:-1])/2,
