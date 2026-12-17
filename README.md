@@ -40,10 +40,11 @@ In the downloaded folder, you will find the following files:
 - `convert_exp_header_in_txt.py` : is a python script to convert an old experiment to the new format with name columns for .txt files
 - `AICC2023-Hulu`		: is an example experiment directory: it contains all the necessary
 numerical settings, prior information and observations for the different ice cores in the AICC2023
-dating experiment and for the MSD and MSL Hulu speleothem. It takes less than a minute to run on a
+dating experiment and for the MSD and MSL Hulu speleothem. It takes about 15 seconds to run on a
 recent computer.
 - `AICC2023` : is the experiment directory used to create the AICC2023 ice core chronology.
-It takes about one minute to run on a recent laptop.
+It uses the resolution of the published chronology and takes about 25 seconds and 0.8 GB of memory
+to run on a recent laptop.
 - `Hulu_MSL` : is an experiment directory used in the Paleochrono-1.1 article for only the Hulu/MSL speleothem.
 It is a simple example that you can follow when you date only one record from a simple archive.
 - `EN18208` and `EN18218` : are two one-site experiments with C14 ages.
@@ -104,6 +105,10 @@ In the main directory, you have the following output file:
 values of the cost function, the program execution times and the memory usage.
 - `obs_residuals.pdf` : is a distribution diagram for the observations
 
+The figures and output files of the sites and site pairs are produced in parallel, in one process per
+site or site pair (at most one per processor core). They are produced sequentially when
+`show_figures` is set to `True` in the general `parameters.yml` file, and on Windows.
+
 In each site directory, you have the following output files:
 - `output.txt`: is the main output file. It gives you the posterior estimates and
 uncertainties of the three input variables (accumulation, LID and thinning) and of the output
@@ -147,7 +152,7 @@ run Clean.py exp_directory/
 What is the structure of an experiment directory?
 -------------------------------------------------
 
-You can have a look at the provided `Hulu_MSL` or `AICC20123-Hulu` directories.
+You can have a look at the provided `Hulu_MSL` or `AICC2023-Hulu` directories.
 `Hulu_MSL` is a simple experiment with one single site of a simple archive.
 `AICC20123-Hulu` is a more complex experiment with several sites (simples and ice cores) combined together.
 You need to specify your prior scenarios for deposition rate (in all cases) and LID and thinning
@@ -227,7 +232,10 @@ The main parameters of the optimization are:
 - `opt_method`: the optimization method.
   - `tr_woodbury` (default, recommended): a Gauss-Newton trust-region method where each step is
   computed exactly, using the fact that the number of observations is usually much smaller than
-  the number of variables. It is fast and accurate.
+  the number of variables. It is fast and accurate. Its linear algebra uses matrices of size
+  (number of observations)², so it becomes slow when the number of observations is not much smaller
+  than the number of variables. The posterior uncertainties are computed in the same way, whatever
+  the optimization method.
   - `trf`: the trust-region method of scipy's `least_squares`.
   - `lm`: the Levenberg-Marquardt method of scipy's `least_squares` (small experiments only, as it
   needs the full Jacobian matrix).
@@ -333,7 +341,11 @@ It reports whether the outputs are bit-identical or, if not, their maximum diffe
 uncertainties (relative, the test fails above `--tol-other`, default 5e-2). It also reports the
 final cost, the run time and the memory used by both versions.
 Small differences are expected when the order of the floating-point operations changes, because
-the optimizer amplifies them.
+the optimizer amplifies them. Because the model uses linear interpolations, the uncertainties can
+also differ by up to ~15 % at a few isolated depths, where a quantity crosses a node of a grid.
+Note that `AICC2023-tuning` has two local minima of the cost function, close in cost (848.2 and
+848.4): a modification of the optimizer can make it converge to the other one, which changes the
+ages by up to ~1.5 kyr in the bottom part of EDC. This is not a bug: check the final cost.
 
 `tests/jacobian_check.py` compares the analytical Jacobian of the observation residuals to finite
 differences, for each site and each site pair (it is also run by `regression.py --jacobian`):
