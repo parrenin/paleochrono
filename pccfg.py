@@ -11,7 +11,7 @@ import yaml
 
 ##Default Parameters
 list_sites = []
-opt_method = 'trf'  #trf, lm, tr_woodbury (trust region with exact steps, fast), leastsq, leastsq-parallel, none
+opt_method = 'tr_woodbury'  #tr_woodbury (trust region with exact steps, recommended), trf, lm, leastsq, leastsq-parallel, none
 is_parallel = False
 is_analytical_jacobian = True
 jacobian = 'semi_adjoint'
@@ -31,7 +31,7 @@ color_init = 'c'      #always put to 'c' for now
 scale_ageci = 10.     #scaling of the confidence interval in the ice and air age figures
 show_figures = False  #whether to show or not the figures at the end of the run
 show_airlayerthick = False #whether to show the air layer thickness figure (buggy on anaconda)
-tol = 1e-5      #Tolerance for the termination.
+tol = 1e-8      #Tolerance for the termination.
 tr_solver = 'lsmr'
 # Options passed to the trust-region solver. For lsmr, tighter tolerances than
 # scipy's default (1e-6) are needed to really converge: on AICC2023-LowRes, the

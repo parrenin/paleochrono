@@ -1,7 +1,7 @@
 # list_sites: ['EDC','TALDICE','VK','EDML','NGRIP']
 list_sites: ['EDC']
 
-opt_method: 'trf'  #trf, lm or none.
+opt_method: 'tr_woodbury'  #tr_woodbury (recommended), trf, lm or none.
 jacobian: 'semi_adjoint' #automatic, numerical, semi_analytical, analytical or semi_adjoint.
 tr_solver: 'lsmr'  #'exact' (recommended for small system) or 'lsmr' (recommended for large systems)
 
@@ -14,7 +14,7 @@ color_sigma: 'm'     #color for the uncertainty
 show_initial: False  #always put to False for now
 color_init: 'c'      #always put to 'c' for now
 show_figures: False  #whether to show or not the figures at the end of the run
-tol: 1.e-5          #Tolerance level for the termination of the optimization.
+tol: 1.e-8          #Tolerance level for the termination of the optimization.
 age_unit: 'yr'
 age_unit_ref: 'B1950'
 fig_format: 'pdf'
