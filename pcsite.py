@@ -22,7 +22,8 @@ import pickle
 import yaml
 from pcmath import interp_lin_aver, interp_stair_aver, grid, truncation,\
     stretch, interp_lin_slope, mean_distri, stdev_distri, correlation_cholesky,\
-    chol_dot, chol_column
+    chol_dot, chol_columns, interp_matrix
+import scipy.sparse
 import pccfg
 # from numpy import interp
 from numpy.core.multiarray import interp
@@ -507,7 +508,7 @@ class Site(object):
         # vanishes beyond a short distance, as dense matrices otherwise
         # (see correlation_cholesky and the chol_storage parameter).
         # The Jacobian of the corrections with respect to the variables is not
-        # stored: its rows are computed on the fly by corr_*_jac_row.
+        # stored: it is computed by blocks of variables by corr_jac.
 
         #Accu correlation
         def correlation_corr_a(age1, age2):
@@ -825,20 +826,32 @@ class Site(object):
                 self.airlayerthick_model = 1/self.airagedens_model
 
     
-    def corr_a_jac_row(self, i):
-        """Derivative of the deporate correction wrt the i-th corr_a variable."""
-        return np.interp(self.corr_a_jac_x, self.corr_a_age,
-                         chol_column(self.chol_a, i)*self.sigmap_corr_a)
+    def corr_jac(self, name, start, stop):
+        """Derivative of a correction wrt its variables start:stop.
 
-    def corr_tau_jac_row(self, i):
-        """Derivative of the thinning correction wrt the i-th corr_tau variable."""
-        return np.interp(self.depth_mid, self.corr_tau_depth,
-                         chol_column(self.chol_tau, i)*self.sigmap_corr_tau)
-
-    def corr_lid_jac_row(self, i):
-        """Derivative of the LID correction wrt the i-th corr_lid variable."""
-        return np.interp(self.corr_lid_jac_x, self.corr_lid_age,
-                         chol_column(self.chol_lid, i)*self.sigmap_corr_lid)
+        name is 'a', 'tau' or 'lid'. Returns a dense matrix with one column per
+        variable, on the grid where the correction is applied (mid ages of the
+        prior for 'a', depth_mid for 'tau', prior air ages for 'lid').
+        The correction is the linear interpolation of chol*sigmap on the grid
+        of the correction function: its interpolation matrix, scaled by sigmap,
+        is computed once and kept.
+        """
+        cache = self.__dict__.setdefault('corr_interp', {})
+        if name not in cache:
+            if name == 'a':
+                x_out, x_in, sigmap = self.corr_a_jac_x, self.corr_a_age, self.sigmap_corr_a
+            elif name == 'tau':
+                x_out, x_in, sigmap = self.depth_mid, self.corr_tau_depth, self.sigmap_corr_tau
+            else:
+                x_out, x_in, sigmap = self.corr_lid_jac_x, self.corr_lid_age, self.sigmap_corr_lid
+            matrix, undefined = interp_matrix(x_out, x_in)
+            sigmap = np.broadcast_to(np.asarray(sigmap, dtype=float), (len(x_in),))
+            cache[name] = (matrix @ scipy.sparse.diags(sigmap), undefined)
+        matrix, undefined = cache[name]
+        jac = matrix @ chol_columns(getattr(self, 'chol_'+name), start, stop)
+        jac = jac.toarray() if scipy.sparse.issparse(jac) else np.asarray(jac)
+        jac[undefined, :] = np.nan
+        return jac
 
     def corrected_jacobian(self, outputs=None, at_obs=False):
         """Calculate the Jacobian of some outputs of the corrected model.
@@ -850,10 +863,13 @@ class Site(object):
         self.X_jac, of shape (nb_variables, len(X)).
         If at_obs is True, the Jacobians are only stored at the depths where the
         observations need them, self.jac_depths[X] (only for 'age', 'airage' and
-        'delta_depth'): each row is still calculated on the whole depth grid,
-        but is then interpolated at these depths. self.X_jac then has shape
+        'delta_depth'): they are calculated on the whole depth grid, but are
+        then interpolated at these depths. self.X_jac then has shape
         (nb_variables, len(self.jac_depths[X])).
         Only asking for the outputs needed limits the memory used.
+        The derivatives are calculated for blocks of variables at once, as
+        matrices with one column per variable (the blocks are small enough to
+        limit the memory used).
         """
 
         if outputs is None:
@@ -868,89 +884,117 @@ class Site(object):
                           'icelayerthick': len(self.icelayerthick), 'tau': len(self.tau),
                           'lid': len(self.lid), 'airagedens': len(self.airagedens),
                           'delta_age': len(self.age)})
+        obs_interp = {}
         if at_obs:
             for name in outputs:
                 sizes[name] = len(self.jac_depths[name])
+                obs_interp[name] = interp_matrix(self.jac_depths[name], self.depth)[0]
         for name in outputs:
             setattr(self, name+'_jac', np.zeros((len(self.variables), sizes[name])))
 
-        def store(name, row, vec):
-            """Store the derivative vec of output name wrt variable row."""
+        def store(name, start, block):
+            """Store the derivatives block (one column per variable) of output
+            name wrt the variables start:start+block.shape[1]."""
             if name in outputs:
                 if at_obs:
-                    vec = interp(self.jac_depths[name], self.depth, vec)
-                getattr(self, name+'_jac')[row, :] = vec
+                    block = obs_interp[name] @ block
+                getattr(self, name+'_jac')[start:start+np.shape(block)[1], :] = \
+                    np.transpose(block)
 
-        store('age', 0, self.age_top_sigma * np.ones(len(self.age)))
+        def need(*names):
+            """Whether one of the outputs names is asked for."""
+            return any(name in outputs for name in names)
+
+        def column(vec):
+            """Vector as a column, to scale the rows of a block."""
+            return np.reshape(vec, (-1, 1))
+
+        def cumsum0(block):
+            """Cumulative sum of a block along the depth, starting with a 0 row."""
+            return np.concatenate((np.zeros((1, np.shape(block)[1])),
+                                   np.cumsum(block, axis=0)))
+
+        # Blocks of variables, of at most ~1e6 matrix elements on the depth grid.
+        chunk = max(1, 1000000 // len(self.depth))
+        way = pccfg.way
+        depth_inter = column(self.depth_inter)
+
+        store('age', 0, self.age_top_sigma * np.ones((len(self.age), 1)))
         if self.archive == 'icecore':
-            store('airage', 0, self.age_top_sigma * np.ones(len(self.airage)))
-
-        for i in range(len(self.corr_a)):
-
-            row = 1+i
-            corr_a_jac_row = self.corr_a_jac_row(i)
-            agedens_vec = - corr_a_jac_row * self.agedens
-            store('accu', row, corr_a_jac_row * self.accu)
-            store('agedens', row, agedens_vec)
-
-        #Ice age
-            age_vec = pccfg.way*np.cumsum(np.concatenate((np.array([0]), self.depth_inter*agedens_vec)))
-            store('age', row, age_vec)
-
-        #Air age
-            if self.archive == 'icecore':
-                airage_vec = interp(self.ice_equiv_depth, self.depth, age_vec)
-                store('airage', row, airage_vec)
-                store('icelayerthick', row, corr_a_jac_row * self.icelayerthick)
-                store('airagedens', row, pccfg.way*np.diff(airage_vec)/self.depth_inter)
-                store('delta_age', row, age_vec-airage_vec)
-
-        if self.archive == 'icecore':
-
+            store('airage', 0, self.age_top_sigma * np.ones((len(self.airage), 1)))
             # ice_equiv_depth and airage are linear interpolations: their exact
             # derivatives use the slopes of udepth and age on the segment of the
             # depth grid which contains ice_equiv_depth.
+            ie_interp, undefined = interp_matrix(self.ice_equiv_depth, self.depth)
+
+            def at_ie(block):
+                """Interpolation of a block at ice_equiv_depth."""
+                block = ie_interp @ block
+                block[undefined, :] = np.nan
+                return block
+
             segment = np.clip(np.searchsorted(self.depth, self.ice_equiv_depth, side='right')-1,
                               0, len(self.depth)-2)
-            undefined = np.isnan(self.ice_equiv_depth)
-            tau_dens_ie = np.where(undefined, np.nan, (self.tau/self.dens)[segment])
-            agedens_ie = np.where(undefined, np.nan, self.agedens[segment])
+            tau_dens_ie = column(np.where(undefined, np.nan, (self.tau/self.dens)[segment]))
+            agedens_ie = column(np.where(undefined, np.nan, self.agedens[segment]))
 
-            for i in range(len(self.corr_tau)):
+        for start in range(0, len(self.corr_a), chunk):
+            stop = min(start+chunk, len(self.corr_a))
+            row = 1+start
+            corr = self.corr_jac('a', start, stop)
+            store('accu', row, corr * column(self.accu))
+            agedens = - corr * column(self.agedens)
+            store('agedens', row, agedens)
+            if not need('age', 'airage', 'airagedens', 'delta_age', 'icelayerthick'):
+                continue
+            age = way * cumsum0(depth_inter*agedens)
+            store('age', row, age)
+            if self.archive == 'icecore':
+                store('icelayerthick', row, corr * column(self.icelayerthick))
+                if need('airage', 'airagedens', 'delta_age'):
+                    airage = at_ie(age)
+                    store('airage', row, airage)
+                    store('airagedens', row, way*np.diff(airage, axis=0)/depth_inter)
+                    store('delta_age', row, age-airage)
 
-                row = 1+len(self.corr_a)+i
-                corr_tau_jac_row = self.corr_tau_jac_row(i)
-                agedens_vec = -corr_tau_jac_row * self.agedens                
-                age_vec = pccfg.way*np.cumsum(np.concatenate((np.array([0]), self.depth_inter*agedens_vec)))
-                store('age', row, age_vec)
-                
-                thin_vec = -corr_tau_jac_row * self.dens/self.tau
-                udepth_vec = np.cumsum(np.concatenate((np.array([0]), self.depth_inter*thin_vec)))
-                delta_depth_vec = - tau_dens_ie * (udepth_vec - \
-                                            interp(self.ice_equiv_depth, self.depth, udepth_vec))
-                airage_vec = interp(self.ice_equiv_depth, self.depth, age_vec) \
-                                - pccfg.way * agedens_ie * delta_depth_vec
-                store('airage', row, airage_vec)
-                store('delta_depth', row, delta_depth_vec)
-                store('icelayerthick', row, corr_tau_jac_row * self.icelayerthick)
-                store('tau', row, corr_tau_jac_row * self.tau)
-                store('agedens', row, agedens_vec)
-                store('airagedens', row, pccfg.way*np.diff(airage_vec)/self.depth_inter)
-                store('delta_age', row, age_vec-airage_vec)
+        if self.archive != 'icecore':
+            return
 
-                #To be continued...                
+        for start in range(0, len(self.corr_tau), chunk):
+            stop = min(start+chunk, len(self.corr_tau))
+            row = 1+len(self.corr_a)+start
+            corr = self.corr_jac('tau', start, stop)
+            store('icelayerthick', row, corr * column(self.icelayerthick))
+            store('tau', row, corr * column(self.tau))
+            agedens = -corr * column(self.agedens)
+            store('agedens', row, agedens)
+            if not need('age', 'airage', 'delta_depth', 'airagedens', 'delta_age'):
+                continue
+            age = way * cumsum0(depth_inter*agedens)
+            store('age', row, age)
+            if not need('airage', 'delta_depth', 'airagedens', 'delta_age'):
+                continue
+            udepth = cumsum0(-depth_inter * corr * column(self.dens/self.tau))
+            delta_depth = - tau_dens_ie * (udepth - at_ie(udepth))
+            store('delta_depth', row, delta_depth)
+            airage = at_ie(age) - way * agedens_ie * delta_depth
+            store('airage', row, airage)
+            store('airagedens', row, way*np.diff(airage, axis=0)/depth_inter)
+            store('delta_age', row, age-airage)
 
-            for i in range(len(self.corr_lid)):
-
-                row = 1+len(self.corr_a)+len(self.corr_tau)+i
-                lid_vec = self.corr_lid_jac_row(i) * self.lid
-                delta_depth_vec = self.dens_firn * lid_vec * tau_dens_ie
-                airage_vec = - pccfg.way * agedens_ie * delta_depth_vec
-                store('airage', row, airage_vec)
-                store('delta_depth', row, delta_depth_vec)
-                store('lid', row, lid_vec)
-                store('airagedens', row, pccfg.way*np.diff(airage_vec)/self.depth_inter)
-                store('delta_age', row, -airage_vec)
+        for start in range(0, len(self.corr_lid), chunk):
+            stop = min(start+chunk, len(self.corr_lid))
+            row = 1+len(self.corr_a)+len(self.corr_tau)+start
+            lid = self.corr_jac('lid', start, stop) * column(self.lid)
+            store('lid', row, lid)
+            if not need('airage', 'delta_depth', 'airagedens', 'delta_age'):
+                continue
+            delta_depth = column(self.dens_firn) * lid * tau_dens_ie
+            store('delta_depth', row, delta_depth)
+            airage = - way * agedens_ie * delta_depth
+            store('airage', row, airage)
+            store('airagedens', row, way*np.diff(airage, axis=0)/depth_inter)
+            store('delta_age', row, -airage)
 
     def corrected_jacobian_free(self):
         self.accu_jac = None

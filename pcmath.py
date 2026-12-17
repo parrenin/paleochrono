@@ -165,6 +165,41 @@ def chol_dot(chol, vec):
     return np.dot(chol, vec)
 
 
+def chol_columns(chol, start, stop):
+    """Columns start:stop of a (dense or sparse) Cholesky factor, as a dense or
+    sparse matrix like the factor."""
+    return chol[:, start:stop]
+
+
+def interp_matrix(x_out, x_in):
+    """Linear interpolation as a sparse matrix.
+
+    Returns W, a sparse CSR matrix of shape (len(x_out), len(x_in)), such that
+    W @ y equals np.interp(x_out, x_in, y) up to rounding (x_in increasing,
+    values beyond the ends of x_in are the end values), and the boolean mask
+    of the rows where x_out is NaN (the interpolation is then NaN).
+    """
+    x_in = np.asarray(x_in, dtype=float)
+    x_out = np.atleast_1d(np.asarray(x_out, dtype=float))
+    undefined = np.isnan(x_out)
+    x_out = np.where(undefined, x_in[0], x_out)
+    rows = np.arange(len(x_out))
+    if len(x_in) == 1:
+        return scipy.sparse.csr_matrix((np.ones(len(x_out)), (rows, np.zeros_like(rows))),
+                                       shape=(len(x_out), 1)), undefined
+    left = np.clip(np.searchsorted(x_in, x_out, side='right')-1, 0, len(x_in)-2)
+    width = x_in[left+1]-x_in[left]
+    weight = np.where(width > 0,
+                      np.clip((x_out-x_in[left])/np.where(width > 0, width, 1.), 0., 1.),
+                      (x_out >= x_in[left+1]).astype(float))
+    data = np.concatenate((1.-weight, weight))
+    keep = data != 0.
+    matrix = scipy.sparse.csr_matrix(
+        (data[keep], (np.concatenate((rows, rows))[keep], np.concatenate((left, left+1))[keep])),
+        shape=(len(x_out), len(x_in)))
+    return matrix, undefined
+
+
 def chol_column(chol, i):
     """Column i of a (dense or sparse CSC) Cholesky factor, as a dense vector."""
     if scipy.sparse.issparse(chol):
