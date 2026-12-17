@@ -21,7 +21,8 @@ from scipy import stats
 import pickle
 import yaml
 from pcmath import interp_lin_aver, interp_stair_aver, grid, truncation,\
-    stretch, interp_lin_slope, mean_distri, stdev_distri
+    stretch, interp_lin_slope, mean_distri, stdev_distri, correlation_cholesky,\
+    chol_dot, chol_column
 import pccfg
 # from numpy import interp
 from numpy.core.multiarray import interp
@@ -82,6 +83,7 @@ class Site(object):
         self.fig_max_age_unc = None
         self.c14_cal = 'intcal20'
         self.background_correlation_deporate = 0.
+        self.chol_storage = 'auto'  # 'auto', 'dense' or 'banded' storage of the Cholesky factors
 
 # Setting of the parameters from the parameter files
 
@@ -500,51 +502,50 @@ class Site(object):
                     self.sigmap_corr_tau=self.k/self.uiedepth[-1]*interp(self.corr_tau_depth,
                                                                          self.depth, self.uiedepth)
 
-        #Accu correlation matrix
-        correlation_corr_a = interp(np.abs(np.ones((np.size(self.corr_a_age),\
-            np.size(self.corr_a_age)))*self.corr_a_age-\
-            np.transpose(np.ones((np.size(self.corr_a_age),\
-            np.size(self.corr_a_age)))*self.corr_a_age)),\
-            np.array([0,self.lambda_a]),np.array([1, self.background_correlation_deporate]))
-        
-        
-        if self.archive == 'icecore':
-            #LID correlation matrix
-            correlation_corr_lid = interp(np.abs(np.ones((np.size(self.corr_lid_age),\
-                np.size(self.corr_lid_age)))*self.corr_lid_age-np.transpose(np.ones((np.size(\
-                self.corr_lid_age),np.size(self.corr_lid_age)))*self.corr_lid_age)),\
-                np.array([0,self.lambda_lid]),np.array([1, 0]))
+        # Cholesky factors of the correlation matrices of the corrections.
+        # They are stored as banded (sparse) matrices when the correlation
+        # vanishes beyond a short distance, as dense matrices otherwise
+        # (see correlation_cholesky and the chol_storage parameter).
+        # The Jacobian of the corrections with respect to the variables is not
+        # stored: its rows are computed on the fly by corr_*_jac_row.
 
-            #Thinning correlation matrix
+        #Accu correlation
+        def correlation_corr_a(age1, age2):
+            return interp(np.abs(age1-age2), np.array([0, self.lambda_a]),
+                          np.array([1, self.background_correlation_deporate]))
+        if self.background_correlation_deporate == 0:
+            range_corr_a = self.lambda_a
+        else:
+            range_corr_a = np.inf
+        self.chol_a = correlation_cholesky(self.corr_a_age, correlation_corr_a, range_corr_a,
+                                           self.chol_storage)
+#        self.chol_a_lu_piv = lu_factor(self.chol_a) #FIXME: do we always need to do this?
+        self.corr_a_jac_x = (self.age_model[:-1]+self.age_model[1:])/2
+
+        if self.archive == 'icecore':
+            #LID correlation
+            def correlation_corr_lid(age1, age2):
+                return interp(np.abs(age1-age2), np.array([0, self.lambda_lid]), np.array([1, 0]))
+            self.chol_lid = correlation_cholesky(self.corr_lid_age, correlation_corr_lid,
+                                                 self.lambda_lid, self.chol_storage)
+            self.corr_lid_jac_x = self.airage_model + 0
+
+            #Thinning correlation
             if self.lambda_thinning_shape == 'thinning':
                 self.lambda_tau = self.lambda_tau * self.tau_model
             elif self.lambda_thinning_shape == 'constant':
                 self.lambda_tau = self.lambda_tau * np.ones_like(self.depth_mid)
 
-            correlation_corr_tau = np.ones((np.size(self.corr_tau_depth), 
-                                                       np.size(self.corr_tau_depth)))
-            for i in range(np.size(self.corr_tau_depth)):
-                for j in range(np.size(self.corr_tau_depth)):
-                    lambda_tau = interp((self.corr_tau_depth[i]+self.corr_tau_depth[j])/2, 
-                                        self.depth_mid, self.lambda_tau)
-                    correlation_corr_tau[i, j] = interp(np.abs(self.corr_tau_depth[i]-self.corr_tau_depth[j]), 
-                                                             np.array([0,lambda_tau]),np.array([1, 0]) )
-
-
-        # The correlation matrices are only needed to compute their Cholesky
-        # factors: they are local variables, so that their memory is freed.
-        # The Jacobian of the corrections with respect to the variables is not
-        # stored either: its rows are computed on the fly by corr_*_jac_row.
-        self.chol_a = cholesky(correlation_corr_a)
-        correlation_corr_a = None
-#        self.chol_a_lu_piv = lu_factor(self.chol_a) #FIXME: do we always need to do this?
-        self.corr_a_jac_x = (self.age_model[:-1]+self.age_model[1:])/2
-        if self.archive == 'icecore':
-            self.chol_tau = cholesky(correlation_corr_tau)
-            correlation_corr_tau = None
-            self.chol_lid = cholesky(correlation_corr_lid)
-            correlation_corr_lid = None
-            self.corr_lid_jac_x = self.airage_model + 0
+            def correlation_corr_tau(depth1, depth2):
+                # Linear decrease from 1 to 0 over a correlation length taken at
+                # the mean depth (same formula as np.interp).
+                lambda_tau = interp((depth1+depth2)/2, self.depth_mid, self.lambda_tau)
+                distance = np.abs(depth1-depth2)
+                with np.errstate(divide='ignore', invalid='ignore'):
+                    return np.where(distance < lambda_tau,
+                                    (0.-1.)/(lambda_tau-0.)*(distance-0.)+1., 0.)
+            self.chol_tau = correlation_cholesky(self.corr_tau_depth, correlation_corr_tau,
+                                                 np.max(self.lambda_tau), self.chol_storage)
 
 #Definition of the variable vector
             
@@ -827,17 +828,17 @@ class Site(object):
     def corr_a_jac_row(self, i):
         """Derivative of the deporate correction wrt the i-th corr_a variable."""
         return np.interp(self.corr_a_jac_x, self.corr_a_age,
-                         self.chol_a[:, i]*self.sigmap_corr_a)
+                         chol_column(self.chol_a, i)*self.sigmap_corr_a)
 
     def corr_tau_jac_row(self, i):
         """Derivative of the thinning correction wrt the i-th corr_tau variable."""
         return np.interp(self.depth_mid, self.corr_tau_depth,
-                         self.chol_tau[:, i]*self.sigmap_corr_tau)
+                         chol_column(self.chol_tau, i)*self.sigmap_corr_tau)
 
     def corr_lid_jac_row(self, i):
         """Derivative of the LID correction wrt the i-th corr_lid variable."""
         return np.interp(self.corr_lid_jac_x, self.corr_lid_age,
-                         self.chol_lid[:, i]*self.sigmap_corr_lid)
+                         chol_column(self.chol_lid, i)*self.sigmap_corr_lid)
 
     def corrected_jacobian(self, outputs=None, at_obs=False):
         """Calculate the Jacobian of some outputs of the corrected model.
@@ -964,7 +965,7 @@ class Site(object):
         
         
         age_top_delta = var[0] * self.age_top_sigma
-        corr_delta = dot(self.chol_a, var[1:])*self.sigmap_corr_a
+        corr_delta = chol_dot(self.chol_a, var[1:])*self.sigmap_corr_a
         agedens_delta = -interp((self.age_model[:-1]+self.age_model[1:])/2,
                                    self.corr_a_age, corr_delta) / self.accu
         self.age_delta = age_top_delta+pccfg.way*np.cumsum(np.concatenate((np.array([0]), self.depth_inter*\
@@ -989,17 +990,17 @@ class Site(object):
         self.age_top = self.age_top_prior + self.resi_age_top[0] * self.age_top_sigma
 
         #Accu
-        corr = dot(self.chol_a, self.corr_a)*self.sigmap_corr_a
+        corr = chol_dot(self.chol_a, self.corr_a)*self.sigmap_corr_a
         self.accu = self.a_model*np.exp(interp((self.age_model[:-1]+self.age_model[1:])/2,
                                                   self.corr_a_age, corr))
 
         #Thinning and LID
         if self.archive == 'icecore':
             self.tau = self.tau_model*np.exp(interp(self.depth_mid, self.corr_tau_depth,\
-                        dot(self.chol_tau, self.corr_tau)*self.sigmap_corr_tau))
+                        chol_dot(self.chol_tau, self.corr_tau)*self.sigmap_corr_tau))
             self.udepth = self.depth[0]+np.cumsum(np.concatenate((np.array([0]),\
                           self.dens/self.tau*self.depth_inter)))
-            corr = dot(self.chol_lid, self.corr_lid)*self.sigmap_corr_lid
+            corr = chol_dot(self.chol_lid, self.corr_lid)*self.sigmap_corr_lid
             self.lid = self.lid_model*np.exp(interp(self.airage_model, self.corr_lid_age, corr))
             self.ulidie = self.lid*self.dens_firn
    

@@ -5,6 +5,9 @@ Some mathematical functions for paleochrono.
 """
 import numpy as np
 import math as m
+from numpy.linalg import cholesky
+from scipy.linalg import cholesky_banded
+import scipy.sparse
 #from numba import jit
 
 # @jit
@@ -115,3 +118,58 @@ def mean_distri(distri):
 
 def stdev_distri(distri):
     return m.sqrt(np.sum(distri[:,0]**2*distri[:,1])/np.sum(distri[:,1]) -mean_distri(distri)**2)
+
+
+def correlation_cholesky(x, correlation, max_range, storage='auto'):
+    """Lower Cholesky factor of the correlation matrix C[i, j] = correlation(x[i], x[j]).
+
+    x is an increasing grid, correlation a vectorized function of two arrays and
+    max_range the distance beyond which the correlation is zero (np.inf if it
+    never vanishes).
+    storage is 'dense', 'banded' or 'auto'. With 'auto', the banded storage is
+    used if the correlation vanishes beyond a band narrower than a quarter of the
+    grid, the dense storage otherwise.
+    The factor is a numpy array if dense, a scipy.sparse CSC matrix if banded.
+    """
+    if storage not in ('auto', 'dense', 'banded'):
+        raise ValueError("chol_storage must be 'auto', 'dense' or 'banded'.")
+    size = len(x)
+    band = None
+    if storage != 'dense' and max_range < np.inf:
+        # Half-width of the band: sub-diagonal k, and the following ones, are zero
+        # as soon as the shortest distance between grid points on it reaches max_range.
+        max_band = size-1 if storage == 'banded' else size//4
+        band = 0
+        while band < max_band and np.min(x[band+1:]-x[:size-band-1]) < max_range:
+            band += 1
+        if storage == 'auto' and band >= size//4:
+            band = None
+    if storage == 'banded' and band is None:
+        raise ValueError("chol_storage 'banded' requires a correlation which vanishes "
+                         "beyond a finite distance.")
+    if band is None:
+        return cholesky(correlation(x[:, None], x[None, :]))
+    # Lower banded storage of scipy: diag_storage[k, j] = C[j+k, j].
+    diag_storage = np.zeros((band+1, size))
+    for k in range(band+1):
+        diag_storage[k, :size-k] = correlation(x[k:], x[:size-k])
+    chol = cholesky_banded(diag_storage, lower=True)
+    return scipy.sparse.diags([chol[k, :size-k] for k in range(band+1)],
+                              [-k for k in range(band+1)], format='csc')
+
+
+def chol_dot(chol, vec):
+    """Product of a (dense or sparse) Cholesky factor with a vector."""
+    if scipy.sparse.issparse(chol):
+        return chol @ vec
+    return np.dot(chol, vec)
+
+
+def chol_column(chol, i):
+    """Column i of a (dense or sparse CSC) Cholesky factor, as a dense vector."""
+    if scipy.sparse.issparse(chol):
+        column = np.zeros(chol.shape[0])
+        start, end = chol.indptr[i], chol.indptr[i+1]
+        column[chol.indices[start:end]] = chol.data[start:end]
+        return column
+    return chol[:, i]
