@@ -35,6 +35,8 @@ from pcsitepair import SitePair
 from functools import partial
 import gc
 import os
+import io
+import contextlib
 if os.name != 'nt':
     import resource
 # else:
@@ -801,19 +803,45 @@ OBSJAC = None
 K_CHOL = None
 
 # Final display and output
-print('Figures, outliers detection and saving')
-for di, dlabel in enumerate(pccfg.list_sites):
-    print('Figures, outliers detection and saving of', dlabel)
-    D[dlabel].save()
-    D[dlabel].figures()
-for di, dlabel in enumerate(pccfg.list_sites):
-    for dj, dlabel2 in enumerate(pccfg.list_sites):
-        if dj < di:
-            print('Display of '+dlabel2+'-'+dlabel+' site pair')
-            DC[dlabel2+'-'+dlabel].figures()
 
-# Plotting histogram of residuals
-residuals_plot()
+
+def figures_task(task):
+    """Save and draw the figures of a site, of a site pair, or of the
+    residuals histogram. Returns what was printed."""
+    kind, key = task
+    buffer = io.StringIO()
+    with contextlib.redirect_stdout(buffer):
+        if kind == 'site':
+            print('Figures, outliers detection and saving of', key)
+            D[key].save()
+            D[key].figures()
+        elif kind == 'pair':
+            print('Display of '+key+' site pair')
+            DC[key].figures()
+        else:
+            residuals_plot()
+    return buffer.getvalue()
+
+
+print('Figures, outliers detection and saving')
+FIGURES_TASKS = [('site', dlabel) for dlabel in pccfg.list_sites] + \
+    [('pair', dlabel2+'-'+dlabel) for di, dlabel in enumerate(pccfg.list_sites)
+     for dj, dlabel2 in enumerate(pccfg.list_sites) if dj < di] + [('residuals', None)]
+NB_PROCESSES = min(os.cpu_count() or 1, len(FIGURES_TASKS))
+# The tasks are independent: they are run in parallel in forked processes,
+# which share the state of this one. Not when the figures are to be shown,
+# nor where fork is not available (Windows).
+if pccfg.show_figures or NB_PROCESSES < 2 or \
+        'fork' not in multiprocessing.get_all_start_methods():
+    for TASK in FIGURES_TASKS:
+        print(figures_task(TASK), end='')
+else:
+    sys.stdout.flush()
+    OUTPUT_FILE.flush()
+    with multiprocessing.get_context('fork').Pool(NB_PROCESSES) as POOL:
+        # The outputs are printed in the order of the tasks.
+        for TEXT in POOL.imap(figures_task, FIGURES_TASKS):
+            print(TEXT, end='')
 
 print('Checking for air age inversion')
 for di, dlabel in enumerate(pccfg.list_sites):
