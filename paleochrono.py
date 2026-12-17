@@ -536,7 +536,7 @@ if pccfg.opt_method == "trf" or pccfg.opt_method == 'lm':
         jac = eval('jacobian_'+pccfg.jacobian)
     OptimizeResult = least_squares(residuals, VARIABLES, method=pccfg.opt_method,
                                    jac=jac,
-                                   tr_solver=pccfg.tr_solver,
+                                   tr_solver=pccfg.tr_solver, tr_options=pccfg.tr_options,
                                    xtol=pccfg.tol, ftol=pccfg.tol, gtol=pccfg.tol, verbose=2)
     VARIABLES = OptimizeResult.x
     pcprint('Optimized cost function: ' + str(cost_function(VARIABLES)))
