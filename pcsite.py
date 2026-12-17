@@ -820,7 +820,7 @@ class Site(object):
             self.delta_depth_model = self.depth-self.ice_equiv_depth_model
             self.airage_model = interp(self.ice_equiv_depth_model, self.depth, self.age_model,
                                           left=np.nan, right=np.nan)
-            self.airagedens_model = np.diff(self.airage_model)
+            self.airagedens_model = pccfg.way*np.diff(self.airage_model)/self.depth_inter
             with np.errstate(divide='ignore'):
                 self.airlayerthick_model = 1/self.airagedens_model
 
@@ -902,7 +902,7 @@ class Site(object):
                 airage_vec = interp(self.ice_equiv_depth, self.depth, age_vec)
                 store('airage', row, airage_vec)
                 store('icelayerthick', row, corr_a_jac_row * self.icelayerthick)
-                store('airagedens', row, pccfg.way*np.diff(airage_vec))
+                store('airagedens', row, pccfg.way*np.diff(airage_vec)/self.depth_inter)
                 store('delta_age', row, age_vec-airage_vec)
 
         if self.archive == 'icecore':
@@ -935,7 +935,7 @@ class Site(object):
                 store('icelayerthick', row, corr_tau_jac_row * self.icelayerthick)
                 store('tau', row, corr_tau_jac_row * self.tau)
                 store('agedens', row, agedens_vec)
-                store('airagedens', row, pccfg.way*np.diff(airage_vec))
+                store('airagedens', row, pccfg.way*np.diff(airage_vec)/self.depth_inter)
                 store('delta_age', row, age_vec-airage_vec)
 
                 #To be continued...                
@@ -949,7 +949,7 @@ class Site(object):
                 store('airage', row, airage_vec)
                 store('delta_depth', row, delta_depth_vec)
                 store('lid', row, lid_vec)
-                store('airagedens', row, pccfg.way*np.diff(airage_vec))
+                store('airagedens', row, pccfg.way*np.diff(airage_vec)/self.depth_inter)
                 store('delta_age', row, -airage_vec)
 
     def corrected_jacobian_free(self):
@@ -1024,7 +1024,7 @@ class Site(object):
             self.delta_depth = self.depth-self.ice_equiv_depth
             self.airage = interp(self.ice_equiv_depth, self.depth, self.age, left=np.nan,
                                     right=np.nan)
-            self.airagedens = np.diff(self.airage)
+            self.airagedens = pccfg.way*np.diff(self.airage)/self.depth_inter
             with np.errstate(divide='ignore'):
                 self.airlayerthick = 1/self.airagedens
 
@@ -1325,7 +1325,7 @@ class Site(object):
                 self.sigma_lid = self.output_sigma('lid')
                 self.sigma_delta_age = self.output_sigma('delta_age')
                 self.sigma_airagedens = self.output_sigma('airagedens')
-                self.sigma_airlayerthick = self.sigma_airagedens / self.agedens**2
+                self.sigma_airlayerthick = self.sigma_airagedens / self.airagedens**2
 
         self.sigma_accu_model = interp((self.age_model[1:]+self.age_model[:-1])/2,
                                               self.corr_a_age, self.sigmap_corr_a)
