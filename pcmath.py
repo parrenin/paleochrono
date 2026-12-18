@@ -198,13 +198,3 @@ def interp_matrix(x_out, x_in):
         (data[keep], (np.concatenate((rows, rows))[keep], np.concatenate((left, left+1))[keep])),
         shape=(len(x_out), len(x_in)))
     return matrix, undefined
-
-
-def chol_column(chol, i):
-    """Column i of a (dense or sparse CSC) Cholesky factor, as a dense vector."""
-    if scipy.sparse.issparse(chol):
-        column = np.zeros(chol.shape[0])
-        start, end = chol.indptr[i], chol.indptr[i+1]
-        column[chol.indices[start:end]] = chol.data[start:end]
-        return column
-    return chol[:, i]

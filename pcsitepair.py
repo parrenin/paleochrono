@@ -140,7 +140,7 @@ class SitePair(object):
             
         if (os.path.isfile(filename1) or os.path.isfile(filename3))\
              and (pccfg.jacobian=='analytical' or \
-            pccfg.jacobian=='semi_adjoint' or pccfg.jacobian=='adjoint'):
+            pccfg.jacobian=='semi_adjoint'):
             print('Covariance for observations on site pairs not implemented for analytical Jacobian. Exiting.')
             sys.exit()
             
@@ -276,11 +276,6 @@ class SitePair(object):
 #        else:
 #            resi = [np.array([])]
         return np.concatenate(resi, axis=1)
-
-    def residuals_delta(self): #FIXME: This is actually not finished!
-        resi_iceice = (self.site1.fct_age_delta(self.iceicehorizons_depth1)-\
-            self.site2.fct_age_delta(self.iceicehorizons_depth2))/self.iceicehorizons_sigma
-        return resi_iceice
 
     def figures(self):
         """Build the figures related to a pair of sites."""

@@ -253,32 +253,6 @@ def jacobian_analytical(var):
     return np.transpose(jacob)
 
 
-def jacobian_blocks():
-    """Blocks of the Jacobian of the observation residuals.
-
-    jac[i, i] is the derivative of the residuals of site i wrt the variables of
-    site i. For i != j, jac[i, j] is the derivative of the residuals of the
-    site pair made of sites i and j wrt the variables of site j. Each block
-    has shape (nb_variables, nb_residuals).
-    The blocks are computed one site at a time, freeing the Jacobian of the
-    corrected model of a site before computing the next one, to limit memory.
-    """
-    nb_sites = len(pccfg.list_sites)
-    jac = np.array([[None for _ in range(nb_sites)] for _ in range(nb_sites)])
-    for k, dlabk in enumerate(pccfg.list_sites):
-        D[dlabk].corrected_jacobian(at_obs=True)
-        jac[k, k] = D[dlabk].residuals_jacobian()
-        for l, dlabl in enumerate(pccfg.list_sites):
-            if l < k:
-                # Pair l-k: site k is the second site of the pair.
-                jac[l, k] = DC[dlabl+'-'+dlabk].residuals_jacobian2()
-            elif l > k:
-                # Pair k-l: site k is the first site of the pair.
-                jac[l, k] = DC[dlabk+'-'+dlabl].residuals_jacobian1()
-        D[dlabk].corrected_jacobian_free()
-    return jac
-
-
 class BlockJacobian:
     """Jacobian A (m x n) of the observation residuals, stored by blocks.
 
@@ -505,133 +479,24 @@ def optimize_tr_woodbury(var, max_iter=500):
 
 
 def jacobian_semi_adjoint(var):
+    """Jacobian of all the residuals (prior and observations), as a linear
+    operator for scipy's least_squares: J = [I; A] (rows interleaved as in the
+    residuals vector), with A the observation Jacobian stored by blocks."""
+    obsjac = jacobian_obs()
 
-    jac = jacobian_blocks()
+    def matvec(vec):
+        vec = np.ravel(vec)
+        result = np.empty(RESI_SIZE_TOT)
+        result[~OBS_ROWS] = vec
+        result[OBS_ROWS] = obsjac.dot(vec)
+        return result
 
-    def mv(v):
+    def rmatvec(vec):
+        vec = np.ravel(vec)
+        return vec[~OBS_ROWS] + obsjac.tdot(vec[OBS_ROWS])
 
-        index = 0
-        resi = np.array([])
-        for i, dlab in enumerate(pccfg.list_sites):
-            # Why do we need to sometimes flatten here? Strange.
-            D[dlab].var_delta = v[index:index+np.size(D[dlab].variables)]\
-                .ravel()
-            index = index+np.size(D[dlab].variables)
-        for i, dlab in enumerate(pccfg.list_sites):
-            # Why do we need to sometimes flatten here? Strange.
-            resi = np.concatenate((resi, D[dlab].var_delta))
-            resi = np.concatenate((resi, dot(np.transpose(jac[i, i]),
-                                                D[dlab].var_delta)))
-            for j, dlab2 in enumerate(pccfg.list_sites):
-                # Note that if I put a new i loop here,
-                # to separate the D and DC terms, the model runs slower
-                if j < i:
-                    resi = np.concatenate((resi,
-                                           dot(np.transpose(jac[j, i]),
-                                                  D[dlab].var_delta) +
-                                           dot(np.transpose(jac[i, j]),
-                                                  D[dlab2].var_delta)))
+    return LinearOperator((RESI_SIZE_TOT, VAR_SIZE), matvec=matvec, rmatvec=rmatvec)
 
-        return resi
-
-    def rmv(v):
-
-        vari = []
-        for k, dlabj in enumerate(pccfg.list_sites):
-            vari = vari + [np.zeros(np.size(D[dlabj].variables))]
-
-        index = 0
-        for i, dlab in enumerate(pccfg.list_sites):
-            vari[i] = v[index:index+np.size(D[dlab].variables)].ravel()
-            index = index+np.size(D[dlab].variables)
-            vari[i] = vari[i] +\
-                dot(jac[i, i], v[index:index+RESI_SIZE[i, i]])
-            # vari[i] = vari[i] +
-            # D[dlab].residuals_adj( v[index:index+RESI_SIZE[i,i]])
-            index = index+RESI_SIZE[i, i]
-            for j, dlab2 in enumerate(pccfg.list_sites):
-                if j < i:
-                    vari[i] = vari[i] + dot(jac[j, i],
-                                               v[index:index+RESI_SIZE[j, i]])
-                    vari[j] = vari[j]+dot(jac[i, j],
-                                             v[index:index+RESI_SIZE[j, i]])
-                    index = index + RESI_SIZE[j, i]
-
-        vari = np.concatenate(vari)
-
-        return vari
-#        return dot(np.transpose(jac), v)
-
-    return LinearOperator((RESI_SIZE_TOT, VAR_SIZE), matvec=mv, rmatvec=rmv)
-
-
-def jacobian_adjoint(var):
-    """Full adjoint method. Not ready yet."""
-    # FIXME: Adjoint give slightly more iterations than semi_adjoint
-    # on the med exp.
-    # Check what is the issue.
-    print('Full adjoint is not ready yet. Exiting.')
-    sys.exit()
-
-    jac = np.array([[None for _ in range(len(pccfg.list_sites))]
-                    for _ in range(len(pccfg.list_sites))])
-    for i, dlab in enumerate(pccfg.list_sites):
-        D[dlab].corrected_jacobian(at_obs=True)
-        for j, dlab2 in enumerate(pccfg.list_sites):
-            if j == i:
-                jac[i, i] = D[dlab].residuals_jacobian()
-            if j < i:
-                jac[j, i] = DC[dlab2+'-'+dlab].residuals_jacobian2()
-                jac[i, j] = DC[dlab2+'-'+dlab].residuals_jacobian1()
-
-    def mv(v):
-
-        index = 0
-        resi = np.array([])
-        for i, dlab in enumerate(pccfg.list_sites):
-            # Why do we need to sometimes flatten here? Strange.
-            D[dlab].var_delta = v[index:index+np.size(D[dlab].variables)]\
-                .ravel()
-            index = index+np.size(D[dlab].variables)
-            resi = np.concatenate((resi, D[dlab].var_delta))
-            D[dlab].model_delta(D[dlab].var_delta)
-            resi = np.concatenate((resi, D[dlab].residuals_delta()))
-            for j, dlab2 in enumerate(pccfg.list_sites):
-                # Note that if I put a new i loop here,
-                # to separate the D and DC terms, the model runs slower
-                if j < i:
-                    resi = np.concatenate((resi,
-                                           DC[dlab2 + '-' +
-                                              dlab].residuals_delta()))
-        return resi
-
-    def rmv(v):
-
-        vari =[]
-        for k, dlabj in enumerate(pccfg.list_sites):
-            vari = vari + [np.zeros(np.size(D[dlabj].variables))]
-
-        index = 0
-        for i, dlab in enumerate(pccfg.list_sites):
-            vari[i] = v[index:index+np.size(D[dlab].variables)].ravel()
-            index = index+np.size(D[dlab].variables)
-            vari[i] = vari[i] + dot(jac[i,i], v[index:index+RESI_SIZE[i,i]])
-#            vari[i] = vari[i] + D[dlab].residuals_adj( v[index:index+RESI_SIZE[i,i]])
-            index = index+RESI_SIZE[i,i]
-            for j, dlab2 in enumerate(pccfg.list_sites):
-                if j < i:
-                    vari[i] = vari[i]+dot(jac[j,i],
-                        v[index:index+RESI_SIZE[j,i]])
-                    vari[j] = vari[j]+dot(jac[i,j],
-                        v[index:index+RESI_SIZE[j,i]])
-                    index = index + RESI_SIZE[j,i]
-        
-        vari = np.concatenate(vari)
-
-        return vari        
-#        return dot(np.transpose(jac), v)
-    
-    return LinearOperator((RESI_SIZE_TOT, VAR_SIZE), matvec=mv, rmatvec=rmv)
 
 def jacobian_semi_analytical(var):
     """Calculate the Jacobian with a finite difference scheme for each block."""
@@ -733,10 +598,15 @@ if pccfg.opt_method == "trf" or pccfg.opt_method == 'lm':
     if pccfg.opt_method == 'trf':
         print('tr_solver:', pccfg.tr_solver)
     print('Jabobian:', pccfg.jacobian)
-    if pccfg.jacobian == 'automatic':
-        jac = '2-point'
-    else:
-        jac = eval('jacobian_'+pccfg.jacobian)
+    JACOBIANS = {'automatic': '2-point', 'semi_adjoint': jacobian_semi_adjoint,
+                 'analytical': jacobian_analytical,
+                 'semi_analytical': jacobian_semi_analytical,
+                 'numerical': jacobian_numerical}
+    if pccfg.jacobian not in JACOBIANS:
+        print(pccfg.jacobian, ': Jacobian method not recognized. Use one of:',
+              ', '.join(JACOBIANS))
+        sys.exit()
+    jac = JACOBIANS[pccfg.jacobian]
     OptimizeResult = least_squares(residuals, VARIABLES, method=pccfg.opt_method,
                                    jac=jac,
                                    tr_solver=pccfg.tr_solver, tr_options=pccfg.tr_options,
@@ -744,7 +614,7 @@ if pccfg.opt_method == "trf" or pccfg.opt_method == 'lm':
     VARIABLES = OptimizeResult.x
     pcprint('Optimized cost function: ' + str(cost_function(VARIABLES)))
     pcprint('Optimization execution time: ' + str(time.perf_counter() - START_TIME_OPT) + ' seconds')
-    if pccfg.jacobian == 'adjoint' or pccfg.jacobian == 'semi_adjoint':
+    if pccfg.jacobian == 'semi_adjoint':
         print('Calculating observation Jacobian matrix.')
         OBSJAC = jacobian_obs()
     else:

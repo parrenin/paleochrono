@@ -16,7 +16,6 @@ import pandas as pd
 from scipy.linalg import lu_factor, lu_solve
 from numpy.linalg import cholesky
 from scipy.interpolate import interp1d
-from scipy.optimize import leastsq
 from scipy import stats
 import pickle
 import yaml
@@ -1158,29 +1157,6 @@ class Site(object):
         self.airagedens_jac = None
         self.delta_age_jac = None
 
-    def model_delta(self, var):
-        """Calculate the Jacobian operator applied to a vector var."""
-        
-        
-        age_top_delta = var[0] * self.age_top_sigma
-        corr_delta = chol_dot(self.chol_a, var[1:])*self.sigmap_corr_a
-        agedens_delta = -interp((self.age_model[:-1]+self.age_model[1:])/2,
-                                   self.corr_a_age, corr_delta) / self.accu
-        self.age_delta = age_top_delta+pccfg.way*np.cumsum(np.concatenate((np.array([0]), self.depth_inter*\
-                             agedens_delta)))
-
-        if self.archive == 'icecore':
-            print('Analytical Jacobian operator is not yet implemented for ice core archives.'
-                  'Please use semi_analytical instead.')
-            sys.exit()
-            
-    def model_adj(self, var):
-        """Calculate the adjoint operator applied to a vector var."""
-#        adj0 = self.age_top_sigma * np.sum(var)
-        """to be continued..."""
-        
-        
-
     def corrected_model(self):
         """Calculate the age model, taking into account the correction functions."""
 
@@ -1294,9 +1270,6 @@ class Site(object):
 
     def fct_delta_depth_jac(self, depth):
         return self.jac_at_depths('delta_depth', depth)
-
-    def fct_age_delta(self, depth):
-        return interp(depth, self.depth, self.age_delta)
 
     def fct_age_init(self, depth):
         """Return the initial age at given depths."""
@@ -1413,13 +1386,6 @@ class Site(object):
             
         return resi_jac
     
-    def residuals_delta(self):
-        resi_age = self.fct_age_delta(self.icehorizons_depth)/self.icehorizons_sigma
-        resi_iceint = (self.fct_age_delta(self.iceintervals_depthbot)-\
-            self.fct_age_delta(self.iceintervals_depthtop))/self.iceintervals_sigma
-        return np.concatenate((resi_age, resi_iceint))
-
-
     def cost_function(self):
         """Calculate the cost function."""
         cost = dot(self.residuals, np.transpose(self.residuals))
@@ -1438,14 +1404,6 @@ class Site(object):
                 jacob[:, i] = (model1-model0)/epsilon[i]
         model0 = self.model(self.variables)
         return jacob
-
-# FIXME: Is this really needed anymore?
-    def optimisation(self):
-        """Optimize a site."""
-        self.variables, self.cov = leastsq(self.residuals, self.variables, full_output=1)
-        print(self.variables)
-        print(self.cov)
-        return self.variables, self.cov
 
     def post_sigma(self, jac):
         """Posterior standard deviation of a model output, from its Jacobian.

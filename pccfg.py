@@ -13,7 +13,6 @@ import yaml
 list_sites = []
 opt_method = 'tr_woodbury'  #tr_woodbury (trust region with exact steps, recommended), trf, lm, leastsq, leastsq-parallel, none
 is_parallel = False
-is_analytical_jacobian = True
 jacobian = 'semi_adjoint'
 is_jax = False
 nb_nodes = 6         #Number of nodes for the leastsq-parallel mode
