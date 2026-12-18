@@ -553,6 +553,22 @@ def jacobian_numerical(var):
 ##MAIN
 
 ##Initialisation
+# The site pair j-k is read from the directory 'j-k' only if site j comes
+# before site k in list_sites: warn if a pair directory is in the other order,
+# since its observations are ignored.
+for di, dlabel in enumerate(pccfg.list_sites):
+    for dlabel2 in pccfg.list_sites[di+1:]:
+        if os.path.isdir(pccfg.datadir+dlabel2+'-'+dlabel):
+            if os.path.isdir(pccfg.datadir+dlabel+'-'+dlabel2):
+                print('WARNING: both the directories '+dlabel+'-'+dlabel2+' and '
+                      +dlabel2+'-'+dlabel+' exist. Only '+dlabel+'-'+dlabel2+
+                      ' is read: merge them into it.')
+            else:
+                print('WARNING: the directory '+dlabel2+'-'+dlabel+' is ignored, '
+                      'since '+dlabel+' comes before '+dlabel2+' in list_sites, so '
+                      'paleochrono reads the pair from '+dlabel+'-'+dlabel2+'. '
+                      'Put '+dlabel2+' before '+dlabel+' in list_sites to use it.')
+
 RESI_SIZE = np.empty((np.size(pccfg.list_sites), np.size(pccfg.list_sites)), dtype=int)
 
 for di, dlabel in enumerate(pccfg.list_sites):
