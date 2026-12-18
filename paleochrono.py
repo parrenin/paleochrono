@@ -686,7 +686,7 @@ for dlabel in pccfg.list_sites:
     INDEXSITE = INDEXSITE+SIZESITE
 for di, dlabel in enumerate(pccfg.list_sites):
     print('Confidence intervals for '+dlabel)
-    if pccfg.calc_errors:
+    if pccfg.calc_uncertainties:
         COV_W = OBSJAC.columns(di, free=True)
         if OBSJAC.shape[0] > 0:
             if pccfg.is_jax:
@@ -697,8 +697,8 @@ for di, dlabel in enumerate(pccfg.list_sites):
                                            side=1, lower=1, trans_a=1, overwrite_b=1))
         D[dlabel].cov_w = COV_W
         COV_W = None
-        D[dlabel].sigma()
-        D[dlabel].cov_w = None
+    D[dlabel].sigma()
+    D[dlabel].cov_w = None
 OBSJAC = None
 K_CHOL = None
 

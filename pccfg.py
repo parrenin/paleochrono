@@ -39,7 +39,7 @@ tr_options = {'atol': 1e-9, 'btol': 1e-9}
 age_unit = 'yr'
 age_unit_ref = 'B1950'
 fig_format = 'pdf'
-calc_errors = True
+calc_uncertainties = True
 outlier_level = 3.
 show_prior_residuals = False
 time_axis = False
@@ -76,6 +76,11 @@ def read_parameters():
         exec(open(datadir+'/parameters.py').read())
         globals().update(locals())
         
+    # The new name has priority if both are given in the YAML file.
+    if 'calc_errors' in globals() and \
+            'calc_uncertainties' not in (locals().get('data') or {}):
+        print('WARNING: calc_errors is deprecated. Use calc_uncertainties instead.')
+        globals()['calc_uncertainties'] = globals()['calc_errors']
     try:
         list_sites = list_drillings
     except NameError:

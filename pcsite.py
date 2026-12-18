@@ -1445,9 +1445,23 @@ class Site(object):
         return {name: np.sqrt(np.maximum(variance[name], 0.)) for name in outputs}
 
     def sigma(self):
-        """Calculate the error of various variables."""
+        """Calculate the error of various variables.
 
-        if pccfg.jacobian == 'automatic' or pccfg.jacobian == 'numerical' or \
+        With calc_uncertainties set to False, the posterior uncertainties are not calculated
+        and set to NaN; the prior uncertainties (sigma_*_model) are still calculated."""
+
+        if not pccfg.calc_uncertainties:
+            # Output name -> variable with the same shape.
+            outputs = {'age': 'age', 'accu': 'accu', 'agedens': 'agedens'}
+            if self.archive == 'icecore':
+                outputs.update({'icelayerthick': 'icelayerthick', 'airage': 'airage',
+                                'delta_depth': 'delta_depth', 'tau': 'tau', 'lid': 'lid',
+                                'airagedens': 'airagedens', 'airlayerthick': 'airlayerthick',
+                                'delta_age': 'age'})
+            for name, shape in outputs.items():
+                setattr(self, 'sigma_'+name, np.full(np.shape(getattr(self, shape)), np.nan))
+
+        elif pccfg.jacobian == 'automatic' or pccfg.jacobian == 'numerical' or \
         pccfg.jacobian == 'semi_analytical':
 
             jacob = np.transpose(self.jacobian())

@@ -2,7 +2,7 @@
 """Non-regression test of Paleochrono: compare the current code to a git revision.
 
 Usage (from the paleochrono directory):
-    python tests/regression.py [experiments ...] [--ref REV] [--jacobian]
+    python tests/regression.py [experiments ...] [--ref REV] [--jacobian] [--no-uncertainties]
 
 Each experiment (by default Hulu_MSL, AICC2023-tuning, AICC2023 and
 AICC2023-Hulu) is run twice on copies in a temporary directory, with the same
@@ -25,6 +25,11 @@ the optimizer amplifies them (the model is not smooth at small scale).
 
 With --jacobian, tests/jacobian_check.py is also run on each experiment, with
 the code of the working directory, without and with --correlated.
+
+With --no-uncertainties, each experiment is also run with the code of the working
+directory and calc_uncertainties set to False: the run must succeed (figures
+included), the posterior sigmas must be NaN, and all the other outputs and the
+final cost must be bit-identical to those of the normal run.
 
 The exit status is 1 if a test fails, 0 otherwise.
 """
@@ -120,6 +125,35 @@ def compare(ref_dir, new_dir, age_floor):
     return identical, age_rel, age_abs, other_rel, other_name, untested
 
 
+def check_no_uncertainties(normal_dir, exp_dir):
+    """Compare a run with calc_uncertainties: False to the normal run of the same code.
+
+    Returns a list of problems (empty if the check passed)."""
+    problems = []
+    if final_cost(exp_dir) != final_cost(normal_dir):
+        problems.append(f'cost {final_cost(normal_dir)} -> {final_cost(exp_dir)}')
+    for normal_file in sorted(glob.glob(os.path.join(normal_dir, '*', 'output.txt'))):
+        site = os.path.basename(os.path.dirname(normal_file))
+        new_file = os.path.join(exp_dir, site, 'output.txt')
+        if not os.path.exists(new_file):
+            problems.append(f'{site}: no output.txt')
+            continue
+        header = open(normal_file).readline().strip('#\n').split('\t')
+        normal = np.loadtxt(normal_file, ndmin=2)
+        new = np.loadtxt(new_file, ndmin=2)
+        for k, name in enumerate(header):
+            if name.startswith('sigma_') and not name.endswith('_model'):
+                if not np.all(np.isnan(new[:, k])):
+                    problems.append(f'{site}:{name} is not NaN')
+            elif not np.array_equal(normal[:, k], new[:, k], equal_nan=True):
+                problems.append(f'{site}:{name} differs')
+    nb_figures = [len(glob.glob(os.path.join(d, '**', '*.pdf'), recursive=True))
+                  for d in (normal_dir, exp_dir)]
+    if nb_figures[0] != nb_figures[1]:
+        problems.append(f'{nb_figures[1]} figures instead of {nb_figures[0]}')
+    return problems
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[1])
     parser.add_argument('experiments', nargs='*', default=DEFAULT_EXPERIMENTS,
@@ -136,6 +170,8 @@ def main():
                         help='maximum relative difference on other outputs (default 5e-2)')
     parser.add_argument('--jacobian', action='store_true',
                         help='also check the analytical Jacobian against finite differences')
+    parser.add_argument('--no-uncertainties', action='store_true',
+                        help='also check the runs with calc_uncertainties: False')
     parser.add_argument('--keep', action='store_true',
                         help='keep the temporary directory with the runs and their logs')
     args = parser.parse_args()
@@ -190,6 +226,26 @@ def main():
             f'  other outputs: max relative difference {other_rel:.1e}'
             f' (tolerance {args.tol_other:.0e}){" in "+other_name if other_name else ""}\n'
             f'  airlayerthick (not tested): max relative difference {untested:.1e}')
+
+    if args.no_uncertainties:
+        for exp in args.experiments:
+            exp_name = os.path.basename(os.path.normpath(exp))
+            normal_dir = os.path.join(work, 'new', exp_name)
+            exp_dir = os.path.join(work, 'no_uncertainties', exp_name)
+            if not os.path.exists(os.path.join(normal_dir, 'output.txt')):
+                continue
+            shutil.copytree(os.path.join(REPO, exp) if not os.path.isabs(exp) else exp, exp_dir,
+                            ignore=shutil.ignore_patterns('output.txt', 'restart.bin', '*.pdf',
+                                                          '*.svg', '*.png'))
+            with open(os.path.join(exp_dir, 'parameters.yml'), 'a') as file:
+                file.write('\ncalc_uncertainties: False\n')
+            print(f'Running {exp_name} with calc_uncertainties: False...', flush=True)
+            status = run(REPO, exp_dir, exp_dir+'.log')[0]
+            problems = [f'run failed (exit status {status})'] if status != 0 else \
+                check_no_uncertainties(normal_dir, exp_dir)
+            failed = failed or bool(problems)
+            lines.append(f'{exp_name} with calc_uncertainties: False: ' +
+                         ('passed' if not problems else 'FAILED, ' + '; '.join(problems[:5])))
 
     if args.jacobian:
         for exp in args.experiments:

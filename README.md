@@ -251,6 +251,9 @@ cannot be made arbitrarily small.
 - `tr_solver` (default `lsmr`) and `tr_options` (default `{'atol': 1.e-9, 'btol': 1.e-9}`): the
 solver of the linear systems of `trf` and its options. With `lsmr`, the tolerances of `tr_options`
 need to be tight for the optimizer to converge to the optimum.
+- `calc_uncertainties` (default `True`): whether to calculate the posterior uncertainties. With `False`,
+they are set to NaN in the outputs and the figures have no confidence intervals, which saves time
+when only the optimum, the cost or the log-evidence matter (e.g. to compare prior hypotheses).
 
 
 What is the structure of a site `parameters.yml` file?
@@ -362,6 +365,9 @@ also differ by up to ~15 % at a few isolated depths, where a quantity crosses a 
 Note that `AICC2023-tuning` has two local minima of the cost function, close in cost (848.2 and
 848.4): a modification of the optimizer can make it converge to the other one, which changes the
 ages by up to ~1.5 kyr in the bottom part of EDC. This is not a bug: check the final cost.
+With `--no-uncertainties`, each experiment is also run with `calc_uncertainties: False`: the run must succeed,
+the posterior uncertainties must be NaN and all the other outputs must be bit-identical to those
+of the normal run.
 
 `tests/jacobian_check.py` compares the analytical Jacobian of the observation residuals to finite
 differences, for each site and each site pair (it is also run by `regression.py --jacobian`):
