@@ -1,0 +1,16 @@
+# Conda environment for Paleochrono.
+# Create it with:   conda env create -f environment.yml
+# Update it with:   conda env update -f environment.yml --prune
+# Then activate it: conda activate paleochrono
+name: paleochrono
+channels:
+  - conda-forge
+  - nodefaults  # do not mix with Anaconda's defaults channel
+dependencies:
+  - python>=3.11
+  - numpy
+  - scipy
+  - matplotlib
+  - pandas
+  - pyyaml
+  - iosacal>=0.7  # optional, for the calibration of C14 ages

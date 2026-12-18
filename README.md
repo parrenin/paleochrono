@@ -50,45 +50,41 @@ It is a simple example that you can follow when you date only one record from a 
 - `EN18208` and `EN18218` : are two one-site experiments with C14 ages.
 - `tests` : contains scripts to check that a modification of the code does not change the results
 (see the section on non-regression tests below).
+- `environment.yml` : describes the conda environment needed to run paleochrono (see below).
 
 What do I need to run paleochrono?
 ----------------------------------
 
-paleochrono is a scientific python3 software, therefore you need a scipy distribution.  
-paleochrono is developed and tested using the anaconda distribution, therefore we recommend it.  
-Anaconda can be downloaded here (use the python3 version):  
-https://www.anaconda.com/download 
-If you have an old computer or if you want to limit the installation size, you can opt for miniconda, which is a minimal version of Anaconda.
-It installs faster, but then you have to install modules afterwards.
+Paleochrono is a scientific python3 software (python 3.11 or later). It uses the modules numpy,
+scipy, matplotlib, pandas, pyyaml and, optionally for the calibration of C14 ages, iosacal (version
+0.7 or later).
 
-Paleochrono uses the following python modules:  
-- sys
-- os
-- time
-- math
-- numpy
-- matplotlib
-- warnings
-- scipy
-- yaml
-- gc
-- multiprocessing
-- warnings
-- pickle
-- pandas
-- iosacal (optional, for C14 calibration), version 0.7 or later
+We recommend to install them in a dedicated conda environment, with the conda-forge channel.
+If you do not have conda yet, install Miniforge, a minimal conda distribution which uses conda-forge
+by default:
+https://conda-forge.org/download/
+
+Then, in a terminal (or the Miniforge prompt on Windows), create the `paleochrono` environment from
+the `environment.yml` file provided in the paleochrono directory, and activate it:
+```
+conda env create -f environment.yml
+conda activate paleochrono
+```
+To update it later: `conda env update -f environment.yml --prune`.
+Avoid mixing packages of Anaconda's `defaults` channel and of conda-forge in the same environment:
+the solver may then be unable to update some packages.
 
 
 How to run paleochrono?
 ---------------------
 
-Assuming you use anaconda, you can go in the spyder IDE and type the following commands in the
-ipython interpreter:
+In a terminal, with the `paleochrono` environment activated:
 
 ```
-cd path-to-palechrono
-run paleochrono.py exp_directory/
+cd path-to-paleochrono
+python paleochrono.py exp_directory/
 ```
+You can also run it from ipython (or the spyder IDE) with `run paleochrono.py exp_directory/`.
 
 where `path-to-paleochrono` is the directory containing paleochrono and `exp_directory` is the name of
 your experiment directory. 
@@ -264,15 +260,10 @@ Paleochrono can calibrate your C14 ages using the python module iosacal.
 For now Paleochrono uses a least-squares optimization, 
 so the distribution of calibrated ages is transformed into a Gaussian distribution by calculating its mean and its standard deviation.
 
-First, you need to install iosacal, which is a python software for C14 calibration.
-iosacal is included in conda-forge, so you have to add the conda-forge repo.
-If you are using Anaconda, you can add conda-forge like this (in a terminal or Anaconda prompt):
+It needs iosacal, a python software for C14 calibration, which is included in the `paleochrono`
+environment (see above). In another conda-forge environment, you can install it with:
 ```
-conda config --append channels conda-forge
-```
-Then you can install iosacal like this:
-```
-conda install "iosacal>=0.7"
+conda install -c conda-forge "iosacal>=0.7"
 ```
 Versions 0.6 and earlier of iosacal do not work with recent versions of setuptools (81 and later),
 which no longer provide the `pkg_resources` module they use.

@@ -24,10 +24,7 @@ from pcmath import interp_lin_aver, interp_stair_aver, grid, truncation,\
     chol_dot, chol_columns, interp_matrix, obs_errors, obs_whitening, whiten
 import scipy.sparse
 import pccfg
-# from numpy import interp
-from numpy.core.multiarray import interp
-# Should be safe, the only difference is when dealing with complex numbers
-# or with a periodic function. Gain is 20s/300s on AICC2023-LowRes on xps13
+from numpy import interp
 import scipy.stats as stats
 # from threadpoolctl import threadpool_limits
 
