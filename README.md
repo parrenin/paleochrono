@@ -179,6 +179,15 @@ ice core
 - `compaction_factor.txt`: depth / factor for a simple archive (optional file, factor=1 if absent)
 - `lock_in_depth.txt`: depth / LID (/ opt., rel_unc) for an ice core
 - `thinning.txt`: depth / thinning (/ opt., rel_unc) for an ice core
+If the `rel_unc` column of `thinning.txt` is absent, the prior relative uncertainty of the
+thinning is calculated with the shape given by the site parameter `sigma_thinning_shape`, scaled by
+the site parameter `k`:
+  - `'iedepth'` (default): proportional to the ice-equivalent depth, `k` at the bedrock;
+  - `'uiedepth'`: proportional to the unthinned ice-equivalent depth, `k` at the bottom;
+  - `'logthinning'`: `k*|ln(thinning)|`. Since ln(thinning) is the cumulative vertical strain,
+    `k` is the relative error on the strain rate. This shape is smaller than the linear one in
+    the upper part of the core.
+  The log-evidence written in `output.txt` can help to choose the shape and `k`.
 - `delta_depths.txt`: air_depth / Ddepth / Ddepth_unc for an ice core
 
 Then you have one directory per site pair, which contains:

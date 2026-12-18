@@ -498,6 +498,15 @@ class Site(object):
                                                              self.dens*self.depth_inter/self.tau_model)))
                     self.sigmap_corr_tau=self.k/self.uiedepth[-1]*interp(self.corr_tau_depth,
                                                                          self.depth, self.uiedepth)
+                elif self.sigma_thinning_shape == 'logthinning':
+                    # ln(thinning) is the cumulative vertical strain: a relative
+                    # error k on the strain rate gives an error k*|ln(thinning)|.
+                    self.sigmap_corr_tau = self.k*np.abs(np.log(
+                        interp(self.corr_tau_depth, self.depth_mid, self.tau_model)))
+                else:
+                    sys.exit('Error: sigma_thinning_shape '+str(self.sigma_thinning_shape)+
+                             ' not recognized for '+self.label+
+                             ' (iedepth, uiedepth or logthinning).')
 
         # Cholesky factors of the correlation matrices of the corrections.
         # They are stored as banded (sparse) matrices when the correlation
