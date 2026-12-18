@@ -670,6 +670,14 @@ if not isinstance(OBSJAC, BlockJacobian):
     OBSJAC = BlockJacobian.from_dense(OBSJAC)
 if OBSJAC.shape[0] > 0:
     K_CHOL = cholesky(OBSJAC.gram() + np.eye(OBSJAC.shape[0]))
+    # Log-evidence (log of the marginal likelihood of the observations) in the
+    # Laplace approximation, to compare prior hypotheses on the same data:
+    #     log p(obs) = -cost - 1/2 log det(I_m + A A^T) + constant,
+    # where the constant only depends on the observation errors.
+    LOGDET = 2*np.sum(np.log(np.diag(K_CHOL)))
+    pcprint('Log-determinant of I + A A^T: '+str(LOGDET))
+    pcprint('Log-evidence (Laplace approximation, up to a constant depending only on the '
+            'observation errors): '+str(-cost_function(VARIABLES)-LOGDET/2))
 
 INDEXSITE = 0
 for dlabel in pccfg.list_sites:
