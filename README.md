@@ -76,7 +76,7 @@ Paleochrono uses the following python modules:
 - warnings
 - pickle
 - pandas
-- iosacal (optional, for C14 calibration)
+- iosacal (optional, for C14 calibration), version 0.7 or later
 
 
 How to run paleochrono?
@@ -265,15 +265,17 @@ For now Paleochrono uses a least-squares optimization,
 so the distribution of calibrated ages is transformed into a Gaussian distribution by calculating its mean and its standard deviation.
 
 First, you need to install iosacal, which is a python software for C14 calibration.
-isoacal is included in conda-forge, so you have to add the conda-forge repo.
+iosacal is included in conda-forge, so you have to add the conda-forge repo.
 If you are using Anaconda, you can add conda-forge like this (in a terminal or Anaconda prompt):
 ```
 conda config --append channels conda-forge
 ```
 Then you can install iosacal like this:
 ```
-conda install iosacal
+conda install "iosacal>=0.7"
 ```
+Versions 0.6 and earlier of iosacal do not work with recent versions of setuptools (81 and later),
+which no longer provide the `pkg_resources` module they use.
 To change the C14 calibration curve, you can set the `c14_cal` key in the site-specific parameters.yml file.
 Please have a look at the iosacal doc to have a list of C14 calibration curves:
 

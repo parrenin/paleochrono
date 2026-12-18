@@ -166,13 +166,18 @@ if ARGS.correlated:
             group = getattr(obj, name+'_group')
             sigma_sys = getattr(obj, name+'_sigma_sys')
             size = len(total)
-            index = np.arange(size)
-            if list(group) != [GROUPS[i % 3] for i in index]:
+            # The calibrated C14 ages, appended after the dated horizons of the
+            # file, keep independent errors.
+            nb_file = np.sum(obj.icehorizons_type == '') if name == 'icehorizons' else size
+            index = np.arange(nb_file)
+            if list(group) != [GROUPS[i % 3] for i in index]+['']*(size-nb_file):
                 WHITENING[key+' '+name] = np.inf  # the groups were not read
                 continue
             sigma = np.sqrt(total**2-sigma_sys**2)
-            covariance = np.exp(-abs(index[:, None]-index[None, :])/CORR_LENGTH) * \
-                np.outer(sigma, sigma)
+            correlation = np.eye(size)
+            correlation[:nb_file, :nb_file] = \
+                np.exp(-abs(index[:, None]-index[None, :])/CORR_LENGTH)
+            covariance = correlation * np.outer(sigma, sigma)
             same = (group[:, None] == group[None, :]) & (group[:, None] != '')
             covariance = covariance + np.where(same, np.outer(sigma_sys, sigma_sys), 0.)
             resi = RNG.standard_normal(size)*total
