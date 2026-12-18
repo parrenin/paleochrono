@@ -71,6 +71,10 @@ conda env create -f environment.yml
 conda activate paleochrono
 ```
 To update it later: `conda env update -f environment.yml --prune`.
+On Intel or AMD (x86_64) processors, uncomment the `libblas=*=*mkl` line of `environment.yml`
+before creating the environment: the MKL linear algebra library makes runs about 25% faster than
+the default OpenBLAS. In an existing environment: `conda install -c conda-forge "libblas=*=*mkl"`.
+MKL is not available on Apple Silicon.
 Avoid mixing packages of Anaconda's `defaults` channel and of conda-forge in the same environment:
 the solver may then be unable to update some packages.
 

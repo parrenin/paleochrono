@@ -14,3 +14,6 @@ dependencies:
   - pandas
   - pyyaml
   - iosacal>=0.7  # optional, for the calibration of C14 ages
+  # Faster linear algebra (about 25% faster runs) on Intel/AMD (x86_64) processors;
+  # not available on Apple Silicon. Uncomment to use it:
+  # - libblas=*=*mkl
