@@ -12,10 +12,9 @@ import numpy as np
 import pandas as pd
 import math as m
 import matplotlib.pyplot as mpl
-from scipy.linalg import lu_factor, lu_solve
-from scipy.linalg import cholesky
 from scipy import stats
 import pccfg
+from pcmath import obs_errors, obs_whitening, whiten
 
 class SitePair(object):
     """Class for a pair of sites."""
@@ -39,6 +38,9 @@ class SitePair(object):
         
 
 #TODO: allow to have either dlabel1+'-'dlabel2 or dlbel2+'-'dlabel1 as directory
+        # Correlation matrices of the independent errors of the observations
+        # (None for the identity), see obs_errors in pcmath.
+        correlations = {}
         filename =pccfg.datadir+self.site1.label+'-'+self.site2.label+'/'
         if self.site1.archive == 'icecore' and self.site2.archive == 'icecore':
             prefix = 'iceice_'
@@ -53,17 +55,21 @@ class SitePair(object):
             df = pd.read_csv(filename, sep=None, comment='#', engine='python')
             self.iceicehorizons_depth1 = df['depth1'].to_numpy(dtype=float)
             self.iceicehorizons_depth2 = df['depth2'].to_numpy(dtype=float)
-            self.iceicehorizons_sigma = df['age_unc'].to_numpy(dtype=float)
+            self.iceicehorizons_sigma, self.iceicehorizons_group, \
+                self.iceicehorizons_sigma_sys, correlations['iceicehorizons'] = \
+                obs_errors(df, 'age_unc', filename)
             try:
                 self.iceicehorizons_phasing = df['phasing'].to_numpy(dtype=float)
             except:
                 self.iceicehorizons_phasing = np.zeros_like(self.iceicehorizons_depth1)
         else:
+            correlations['iceicehorizons'] = None
+            self.iceicehorizons_group = np.array([], dtype=object)
+            self.iceicehorizons_sigma_sys = np.array([])
             self.iceicehorizons_depth1 = np.array([])
             self.iceicehorizons_depth2 = np.array([])
             self.iceicehorizons_sigma = np.array([])
             self.iceicehorizons_phasing = np.array([])
-        self.iceicehorizons_correlation = np.diag(np.ones(np.size(self.iceicehorizons_depth1)))
 
         if self.site1.archive == 'icecore' and self.site2.archive == 'icecore':
             filename = pccfg.datadir+self.site1.label+'-'+self.site2.label+\
@@ -72,17 +78,21 @@ class SitePair(object):
                 df = pd.read_csv(filename, sep=None, comment='#', engine='python')
                 self.airairhorizons_depth1 = df['depth1'].to_numpy(dtype=float)
                 self.airairhorizons_depth2 = df['depth2'].to_numpy(dtype=float)
-                self.airairhorizons_sigma = df['age_unc'].to_numpy(dtype=float)
+                self.airairhorizons_sigma, self.airairhorizons_group, \
+                    self.airairhorizons_sigma_sys, correlations['airairhorizons'] = \
+                    obs_errors(df, 'age_unc', filename)
                 try:
                     self.airairhorizons_phasing = df['phasing'].to_numpy(dtype=float)
                 except:
                     self.airairhorizons_phasing = np.zeros_like(self.airairhorizons_depth1)
             else:
+                correlations['airairhorizons'] = None
+                self.airairhorizons_group = np.array([], dtype=object)
+                self.airairhorizons_sigma_sys = np.array([])
                 self.airairhorizons_depth1 = np.array([])
                 self.airairhorizons_depth2 = np.array([])
                 self.airairhorizons_sigma = np.array([])
                 self.airairhorizons_phasing = np.array([])
-            self.airairhorizons_correlation = np.diag(np.ones(np.size(self.airairhorizons_depth1)))
 
         if self.site2.archive == 'icecore':
             if self.site1.archive == 'icecore':
@@ -95,17 +105,21 @@ class SitePair(object):
                 df = pd.read_csv(filename, sep=None, comment='#', engine='python')
                 self.iceairhorizons_depth1 = df['depth1'].to_numpy(dtype=float)
                 self.iceairhorizons_depth2 = df['depth2'].to_numpy(dtype=float)
-                self.iceairhorizons_sigma = df['age_unc'].to_numpy(dtype=float)
+                self.iceairhorizons_sigma, self.iceairhorizons_group, \
+                    self.iceairhorizons_sigma_sys, correlations['iceairhorizons'] = \
+                    obs_errors(df, 'age_unc', filename)
                 try:
                     self.iceairhorizons_phasing = df['phasing'].to_numpy(dtype=float)
                 except:
                     self.iceairhorizons_phasing = np.zeros_like(self.iceairhorizons_depth1)
             else:
+                correlations['iceairhorizons'] = None
+                self.iceairhorizons_group = np.array([], dtype=object)
+                self.iceairhorizons_sigma_sys = np.array([])
                 self.iceairhorizons_depth1 = np.array([])
                 self.iceairhorizons_depth2 = np.array([])
                 self.iceairhorizons_sigma = np.array([])
                 self.iceairhorizons_phasing = np.array([])
-            self.iceairhorizons_correlation = np.diag(np.ones(np.size(self.iceairhorizons_depth1)))
 
         if self.site1.archive == 'icecore':
             if self.site2.archive == 'icecore':
@@ -118,66 +132,40 @@ class SitePair(object):
                 df = pd.read_csv(filename, sep=None, comment='#', engine='python')
                 self.airicehorizons_depth1 = df['depth1'].to_numpy(dtype=float)
                 self.airicehorizons_depth2 = df['depth2'].to_numpy(dtype=float)
-                self.airicehorizons_sigma = df['age_unc'].to_numpy(dtype=float)
+                self.airicehorizons_sigma, self.airicehorizons_group, \
+                    self.airicehorizons_sigma_sys, correlations['airicehorizons'] = \
+                    obs_errors(df, 'age_unc', filename)
                 try:
                     self.airicehorizons_phasing = df['phasing'].to_numpy(dtype=float)
                 except:
                     self.airicehorizons_phasing = np.zeros_like(self.airicehorizons_depth1)
             else:
+                correlations['airicehorizons'] = None
+                self.airicehorizons_group = np.array([], dtype=object)
+                self.airicehorizons_sigma_sys = np.array([])
                 self.airicehorizons_depth1 = np.array([])
                 self.airicehorizons_depth2 = np.array([])
                 self.airicehorizons_sigma = np.array([])
                 self.airicehorizons_phasing = np.array([])
-            self.airicehorizons_correlation = np.diag(np.ones(np.size(self.airicehorizons_depth1)))
 
 
-        filename1 = pccfg.datadir+'/parameters_covariance_observations_all_site_pairs.py'
-        if os.path.isfile(filename1):
-            exec(open(filename1).read())
-        filename3 = pccfg.datadir+self.label+'/parameters_covariance_observations.py'
-        if os.path.isfile(filename3):
-            exec(open(filename3).read())
-            
-        if (os.path.isfile(filename1) or os.path.isfile(filename3))\
-             and (pccfg.jacobian=='analytical' or \
-            pccfg.jacobian=='semi_adjoint'):
-            print('Covariance for observations on site pairs not implemented for analytical Jacobian. Exiting.')
-            sys.exit()
-            
-        if np.any(self.iceicehorizons_correlation != \
-                  np.diag(np.ones(np.size(self.iceicehorizons_depth1)))):
-            self.iceicehorizons_correlation_bool = True
-            self.iceicehorizons_chol = cholesky(self.iceicehorizons_correlation)
-            self.iceicehorizons_lu_piv = lu_factor(self.iceicehorizons_chol)
-        else:
-            self.iceicehorizons_correlation_bool = False
-            
-        if self.site1.archive == 'icecore' and self.site2.archive == 'icecore':
-            if np.any(self.airairhorizons_correlation != \
-                  np.diag(np.ones(np.size(self.airairhorizons_depth1)))):
-                self.airairhorizons_correlation_bool = True
-                self.airairhorizons_chol = cholesky(self.airairhorizons_correlation)
-                self.airairhorizons_lu_piv = lu_factor(self.airairhorizons_chol)
-            else:
-                self.airairhorizons_correlation_bool = False
-                
-        if self.site2.archive == 'icecore':
-            if np.any(self.iceairhorizons_correlation != \
-                  np.diag(np.ones(np.size(self.iceairhorizons_depth1)))):
-                self.iceairhorizons_correlation_bool = True
-                self.iceairhorizons_chol = cholesky(self.iceairhorizons_correlation)
-                self.iceairhorizons_lu_piv = lu_factor(self.iceairhorizons_chol)
-            else:
-                self.iceairhorizons_correlation_bool = False
-                
-        if self.site1.archive == 'icecore':
-            if np.any(self.airicehorizons_correlation != \
-                  np.diag(np.ones(np.size(self.airicehorizons_depth1)))):
-                self.airicehorizons_correlation_bool = True
-                self.airicehorizons_chol = cholesky(self.airicehorizons_correlation)
-                self.airicehorizons_lu_piv = lu_factor(self.airicehorizons_chol)
-            else:
-                self.airicehorizons_correlation_bool = False
+        for filename in [pccfg.datadir+'/parameters_covariance_observations_all_site_pairs.py',
+                         pccfg.datadir+self.label+'/parameters_covariance_observations.py']:
+            if os.path.isfile(filename):
+                sys.exit('Error: '+filename+' is no longer read. The correlations of the '
+                         'observations are now defined by the columns group and sigma_sys '
+                         'of the observation files and by <observation file>_correlation.txt '
+                         'files (see the README).')
+
+        # Total standard deviations of the observations, and Cholesky factors of
+        # the correlations of their errors (None when they are independent).
+        for name in correlations:
+            sigma, chol = obs_whitening(getattr(self, name+'_sigma'),
+                                        getattr(self, name+'_group'),
+                                        getattr(self, name+'_sigma_sys'),
+                                        correlations[name], self.label+' '+name)
+            setattr(self, name+'_sigma', sigma)
+            setattr(self, name+'_chol', chol)
 
         # Depths where the Jacobians of the sites are needed by this pair
         # (see residuals_jacobian1 and residuals_jacobian2).
@@ -200,8 +188,7 @@ class SitePair(object):
             resi_iceice = (self.site1.fct_age(self.iceicehorizons_depth1)-\
                            self.site2.fct_age(self.iceicehorizons_depth2)-\
                            self.iceicehorizons_phasing)/self.iceicehorizons_sigma
-            if self.iceicehorizons_correlation_bool:
-                resi_iceice = lu_solve(self.iceicehorizons_lu_piv, resi_iceice)
+            resi_iceice = whiten(self.iceicehorizons_chol, resi_iceice)
             resi = [resi_iceice]
         else:
             resi = [np.array([])]
@@ -211,28 +198,31 @@ class SitePair(object):
             resi_airair = (self.site1.fct_airage(self.airairhorizons_depth1)-\
                            self.site2.fct_airage(self.airairhorizons_depth2)-\
                            self.airairhorizons_phasing)/self.airairhorizons_sigma
-            if self.airairhorizons_correlation_bool:
-                resi_airair = lu_solve(self.airairhorizons_lu_piv, resi_airair)
+            resi_airair = whiten(self.airairhorizons_chol, resi_airair)
             resi.append(resi_airair)
 
         if self.site2.archive == 'icecore' and np.size(self.iceairhorizons_depth1) > 0:
             resi_iceair = (self.site1.fct_age(self.iceairhorizons_depth1)-\
                           self.site2.fct_airage(self.iceairhorizons_depth2)-\
                           self.iceairhorizons_phasing)/self.iceairhorizons_sigma
-            if self.iceairhorizons_correlation_bool:
-                resi_iceair = lu_solve(self.iceairhorizons_lu_piv, resi_iceair)
+            resi_iceair = whiten(self.iceairhorizons_chol, resi_iceair)
             resi.append(resi_iceair)
 
         if self.site1.archive == 'icecore' and np.size(self.airicehorizons_depth1) > 0:
             resi_airice = (self.site1.fct_airage(self.airicehorizons_depth1)-\
                            self.site2.fct_age(self.airicehorizons_depth2)-\
                            self.airicehorizons_phasing)/self.airicehorizons_sigma
-            if self.airicehorizons_correlation_bool:
-                resi_airice = lu_solve(self.airicehorizons_lu_piv, resi_airice)
+            resi_airice = whiten(self.airicehorizons_chol, resi_airice)
             resi.append(resi_airice)
 
         return np.concatenate(resi)
 
+
+    def whitened_jac(self, name, jac):
+        """Derivatives of the whitened residuals of type name (e.g. 'iceice'),
+        from jac, the derivatives of (model - observation) / sigma, with one
+        column per observation."""
+        return np.transpose(whiten(getattr(self, name+'horizons_chol'), np.transpose(jac)))
 
     def residuals_jacobian1(self):
 #        if np.size(self.iceicehorizons_depth1) > 0:
@@ -240,19 +230,19 @@ class SitePair(object):
 #                  np.shape(self.site2.fct_age(self.iceicehorizons_depth2)),
 #                  np.shape(self.iceicehorizons_sigma)
         resi_iceice = self.site1.fct_age_jac(self.iceicehorizons_depth1)/self.iceicehorizons_sigma
-        resi = [resi_iceice]
+        resi = [self.whitened_jac('iceice', resi_iceice)]
         if self.site1.archive == 'icecore' and self.site2.archive == 'icecore':
             resi_airair = self.site1.fct_airage_jac(self.airairhorizons_depth1)/\
                             self.airairhorizons_sigma
-            resi.append(resi_airair)
+            resi.append(self.whitened_jac('airair', resi_airair))
         if self.site2.archive == 'icecore':
             resi_iceair = self.site1.fct_age_jac(self.iceairhorizons_depth1)/\
                             self.iceairhorizons_sigma
-            resi.append(resi_iceair)
+            resi.append(self.whitened_jac('iceair', resi_iceair))
         if self.site1.archive == 'icecore':
             resi_airice = self.site1.fct_airage_jac(self.airicehorizons_depth1)/\
                             self.airicehorizons_sigma
-            resi.append(resi_airice)
+            resi.append(self.whitened_jac('airice', resi_airice))
 #       else:
 #            resi = [np.array([])]
         return np.concatenate(resi, axis=1)
@@ -260,19 +250,19 @@ class SitePair(object):
     def residuals_jacobian2(self):
 #        if np.size(self.iceicehorizons_depth1) > 0:
         resi_iceice = -self.site2.fct_age_jac(self.iceicehorizons_depth2)/self.iceicehorizons_sigma
-        resi = [resi_iceice]
+        resi = [self.whitened_jac('iceice', resi_iceice)]
         if self.site1.archive == 'icecore' and self.site2.archive == 'icecore':
             resi_airair = -self.site2.fct_airage_jac(self.airairhorizons_depth2)/\
                             self.airairhorizons_sigma
-            resi.append(resi_airair)
+            resi.append(self.whitened_jac('airair', resi_airair))
         if self.site2.archive == 'icecore':
             resi_iceair = -self.site2.fct_airage_jac(self.iceairhorizons_depth2)/\
                             self.iceairhorizons_sigma
-            resi.append(resi_iceair)
+            resi.append(self.whitened_jac('iceair', resi_iceair))
         if self.site1.archive == 'icecore':
             resi_airice = -self.site2.fct_age_jac(self.airicehorizons_depth2)/\
                             self.airicehorizons_sigma
-            resi.append(resi_airice)
+            resi.append(self.whitened_jac('airice', resi_airice))
 #        else:
 #            resi = [np.array([])]
         return np.concatenate(resi, axis=1)

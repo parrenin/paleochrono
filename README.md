@@ -154,25 +154,18 @@ What is the structure of an experiment directory?
 
 You can have a look at the provided `Hulu_MSL` or `AICC2023-Hulu` directories.
 `Hulu_MSL` is a simple experiment with one single site of a simple archive.
-`AICC20123-Hulu` is a more complex experiment with several sites (simples and ice cores) combined together.
+`AICC2023-Hulu` is a more complex experiment with several sites (simples and ice cores) combined together.
 You need to specify your prior scenarios for deposition rate (in all cases) and LID and thinning
 (for an ice core) and your age observations.
 
-You have five general files:
+You have two general files:
 - `parameters.yml`: contains general parameters for the
 experiment
 - `parameters_all_sites.yml`: defines site parameters that are the same
 for all sites (there are overidded by site specific parameters).
-- `parameters_covariance_observations_all_sites.py`: defines the covariance of the
-observations that are the same for all sites  (there are overidded by site specific parameters).
-- `parameters_covariance_observations_all_site_pairs.py`: defines the covariance for the
-observations that are the same for all site pairs  (there are overidded by site pair specific
-parameters).
 
 Then you have one directory per site, which contains:
 - `parameters.yml`: all the site specific parameters
-- `parameters_covariance_observations.py`: this file allows to define the correlation of site
- specific observations
 - `deposition.txt`: depth / deporate (/ opt., rel_unc)
 - `age_horizons.txt`: depth / age / age_unc for dated horizons for a simple archive
 - `age_horizons_C14.txt`: depth / age / age_unc for C14-dated horizons for a simple archive
@@ -190,8 +183,6 @@ ice core
 - `delta_depths.txt`: air_depth / Ddepth / Ddepth_unc for an ice core
 
 Then you have one directory per site pair, which contains:
-- `parameters_covariance_observations.py`: this file allows to define the correlation of site pair
-specific observations
 - `synchro_horizons.txt`: depth1 / depth2 / age_unc for stratigraphic links observations (two simple archives)
 - `ice_synchro_horizons.txt`: depth1 / depth2 / age_unc for ice-ice stratigraphic links observations (one ice core, one simple archive)
 - `air_synchro_horizons.txt`: depth1 / depth2 / age_unc for air-air stratigraphic links observations (one ice core, one simple archive)
@@ -201,10 +192,12 @@ specific observations
 - `airice_synchro_horizons.txt`: depth1 / depth2 / age_unc for air-ice stratigraphic links observations (two ice cores)
 For all these synchro files, you can add an optional `phasing` column to specify the age1-age2 phasing
 
+The errors of the observations can be correlated, see below.
+
 A few things you need to know to use paleochrono:
 1) You can use whatever units you want but they need to be consistent. For example, if you use meters for the depths and years for the dated horizons, you need to use meters per years for the accumulation rates. 
 2) The site specific parameters override the general parameters for all sites. In the very same way, the site-pair specific parameters override the general parameters for all site-pairs.
-3) Most of these files are optional. If there is no file for an certain type of observations, that means that there is no observation of this type. If a covariance matrix is not defined for an observation type, that means that the correlation matrix is supposed to be equal to identity and that the standard deviation is given in the observation file.
+3) Most of these files are optional. If there is no file for an certain type of observations, that means that there is no observation of this type. By default, the errors of the observations are independent, with the standard deviation given in the observation file.
 4) You can put comment at the end of `.yml` or `.txt` file after a # character. This is handy if you want to add a label to, e.g., a dated horizon.
 
 New structure of data .txt files
@@ -294,32 +287,50 @@ You can also add other columns, for example `label` if you want to specify a lab
 The order of the columns does not matter, as long as the header is correct.\
 Be careful that the C14 ages should always be expressed in BP, even though the rest is expressed in a different ref (e.g., CE).
 
-How to set up the `parameters-CovarianceObservations.py` file?
---------------------------------------------------------------
+How to define correlated errors for the observations?
+----------------------------------------------------
 
-You need to know a little bit of python to do that.
-Feel free to send an email on the mailing list if you need assistance.
+By default, the errors of the observations are independent, with the standard deviations given in
+the observation files (`age_unc`, `dur_unc` or `Ddepth_unc`). Two optional ways allow to define
+correlated errors, for all the observation files of sites and site pairs except the C14 ages
+(`*_C14.txt`), whose errors stay independent. They can be combined.
 
-For site specific observations, you set up the correlation matrices in the file `parameters-CovarianceObservations.py` in the site directory.
-- `self.icemarkers_correlation`     : for ice dated horizons
-- `self.airmarkers_correlation`     : for air dated horizons
-- `self.iceintervals_correlation`   : for ice dated intervals
-- `self.airintervals_correlation`   : for air dated intervals
-- `self.Ddepth_correlation`         : for Delta-depth observations
+1) Systematic errors shared by groups of observations. Add two columns to the observation file:
+- `group`: a label of the group of the observation (e.g. the dating method or the laboratory).
+An observation with an empty `group` does not belong to any group.
+- `sigma_sys`: the standard deviation of the error shared by the observations of the group, in the
+same unit as the independent error. It can vary within a group, e.g. for a relative error.
 
-For site pair specific observations (stratigraphic links), you set up the correlation matrices in the file `parameters-CovarianceObservations.py` in the site pair directory.
-- `self.iceicemarkers_correlation`  : for ice-ice stratigraphic links
-- `self.airairmarkers_correlation`  : for air-air stratigraphic links
-- `self.iceairmarkers_correlation`  : for ice-air stratigraphic links
-- `self.airicemarkers_correlation`  : for air-ice stratigraphic links
-
-Let us take a concrete example and assume we want a correlation matrix for ice dated horizons with ones in the diagonal and with a constant correlation factor k outside the diagonal, you can write:
-
+The standard deviation in `age_unc` (or `dur_unc`, `Ddepth_unc`) is then the independent part of
+the error, and the covariance of the errors of observations i and j is
+`unc_i^2 δ_ij + sigma_sys_i sigma_sys_j` if they are in the same group, `unc_i^2 δ_ij` otherwise.
+For example, with two dating methods and one horizon with an independent error only:
 ```
-self.icemarkers_correlation=k*np.ones((np.shape(self.icemarkers_correlation)))+(1-k)*np.diag(np.ones(np.shape(self.icemarkers_correlation)[0]))
+depth	age	age_unc	group	sigma_sys
+100.0	10000	500	methodA	300
+200.0	20000	800	methodB	600
+300.0	30000	900	methodA	300
+400.0	40000	1000		
 ```
 
-Don't forget that if you find the use of python and the Paleochrono internal variables too difficult, you can define your correlation matrices outside paleochrono and import them here by using for example the `np.loadtxt` function.
+2) A correlation matrix of the independent errors. Put it in a file named after the observation
+file, with `_correlation` added: e.g. `ice_age_horizons_correlation.txt` for
+`ice_age_horizons.txt`. It contains the n x n correlation matrix, n being the number of
+observations of the file, with the rows and columns in the order of the observations of the file.
+It must be symmetric, with ones on the diagonal, and positive definite. For example, for three
+observations:
+```
+1.0	0.5	0.25
+0.5	1.0	0.5
+0.25	0.5	1.0
+```
+
+The `parameters_covariance_observations*.py` files of previous versions of Paleochrono are no
+longer read: an experiment containing one of them stops with an error message.
+
+The residuals of the figures are the differences between the model and the observations divided by
+their total standard deviations. The histograms of the residuals use the whitened residuals, which
+are independent with unit variance if the errors follow their assumed distribution.
 
 
 How to check that a modification of the code does not change the results?
@@ -351,7 +362,11 @@ ages by up to ~1.5 kyr in the bottom part of EDC. This is not a bug: check the f
 differences, for each site and each site pair (it is also run by `regression.py --jacobian`):
 ```
 python tests/jacobian_check.py AICC2023-Hulu
+python tests/jacobian_check.py AICC2023-Hulu --correlated
 ```
+With `--correlated`, the check is made on a temporary copy of the experiment where all the
+observations get correlated errors (groups and correlation matrices), and the whitening of the
+residuals is also checked against the covariance of these errors.
 The relative errors should be around 1e-8; an error above 1e-6 reveals a wrong derivative.
 Use it when you modify the model or its Jacobian.
 

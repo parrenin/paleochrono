@@ -24,7 +24,7 @@ differences are expected when the floating-point operations change, because
 the optimizer amplifies them (the model is not smooth at small scale).
 
 With --jacobian, tests/jacobian_check.py is also run on each experiment, with
-the code of the working directory.
+the code of the working directory, without and with --correlated.
 
 The exit status is 1 if a test fails, 0 otherwise.
 """
@@ -195,12 +195,17 @@ def main():
         for exp in args.experiments:
             source = os.path.join(REPO, exp) if not os.path.isabs(exp) else exp
             print(f'Checking the Jacobian of {exp}...', flush=True)
-            check = subprocess.run([sys.executable, os.path.join(REPO, 'tests', 'jacobian_check.py'),
-                                    source], cwd=REPO, capture_output=True, text=True,
-                                   env=dict(os.environ, MPLBACKEND='Agg'))
-            failed = failed or check.returncode != 0
-            report = check.stdout[check.stdout.find('Jacobian check of'):]
-            lines.append(report.strip() if report else check.stdout[-2000:]+check.stderr[-2000:])
+            for options in [[], ['--correlated']]:
+                check = subprocess.run([sys.executable, os.path.join(REPO, 'tests', 'jacobian_check.py'),
+                                        source]+options, cwd=REPO, capture_output=True, text=True,
+                                       env=dict(os.environ, MPLBACKEND='Agg'))
+                failed = failed or check.returncode != 0
+                start = check.stdout.find('Whitening check') if options else -1
+                if start < 0:
+                    start = check.stdout.find('Jacobian check of')
+                report = check.stdout[start:] if start >= 0 else ''
+                lines.append(report.strip() if report else
+                             check.stdout[-2000:]+check.stderr[-2000:])
 
     print('\n' + '\n'.join(lines))
     print('\nNon-regression test: ' + ('FAILED' if failed else 'passed'))

@@ -7,7 +7,11 @@ import numpy as np
 import math as m
 from numpy.linalg import cholesky
 from scipy.linalg import cholesky_banded
+import os
+import sys
+import warnings
 import scipy.sparse
+from scipy.linalg import solve_triangular
 #from numba import jit
 
 # @jit
@@ -198,3 +202,90 @@ def interp_matrix(x_out, x_in):
         (data[keep], (np.concatenate((rows, rows))[keep], np.concatenate((left, left+1))[keep])),
         shape=(len(x_out), len(x_in)))
     return matrix, undefined
+
+
+def obs_errors(df, unc_column, filename):
+    """Optional error structure of the observations of a file.
+
+    df holds the observations of filename and unc_column is the name of the
+    column of their independent errors. The optional columns 'group' and
+    'sigma_sys' define systematic errors shared by the observations of a same
+    group: sigma_sys is the standard deviation of the shared error (it can
+    vary within a group, e.g. for a relative error), in the unit of
+    unc_column. The optional file <filename without .txt>_correlation.txt
+    holds the correlation matrix of the independent errors, with the rows in
+    the order of the observations of filename.
+    Returns (sigma, group, sigma_sys, correlation): the independent errors,
+    the groups ('' for no group), the systematic errors (0 for none) and the
+    correlation matrix (None for the identity).
+    """
+    size = len(df)
+    sigma = df[unc_column].to_numpy(dtype=float)
+    group = np.full(size, '', dtype=object)
+    sigma_sys = np.zeros(size)
+    if 'group' in df:
+        group = np.array(['' if pd_isnull(g) else str(g).strip() for g in df['group']],
+                         dtype=object)
+    if 'sigma_sys' in df:
+        sigma_sys = np.nan_to_num(df['sigma_sys'].to_numpy(dtype=float))
+    if np.any((sigma_sys != 0) & (group == '')):
+        sys.exit('Error in '+filename+': sigma_sys is given for observations without group.')
+    correlation = None
+    corr_file = os.path.splitext(filename)[0]+'_correlation.txt'
+    if os.path.isfile(corr_file):
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')  # an empty file for an empty observation file
+            correlation = np.loadtxt(corr_file, comments='#', ndmin=2)
+        if size == 0 and correlation.size == 0:
+            return sigma, group, sigma_sys, None
+        if correlation.shape != (size, size):
+            sys.exit('Error in '+corr_file+': the correlation matrix should be of size '
+                     + str(size)+' x '+str(size)+' (the number of observations of '
+                     + filename+'), not '+str(correlation.shape[0])+' x '
+                     + str(correlation.shape[1])+'.')
+        if not np.allclose(correlation, correlation.T, rtol=0., atol=1e-10):
+            sys.exit('Error in '+corr_file+': the correlation matrix is not symmetric.')
+        if not np.allclose(np.diag(correlation), 1., rtol=0., atol=1e-10):
+            sys.exit('Error in '+corr_file+': the diagonal of the correlation matrix should be 1.')
+    return sigma, group, sigma_sys, correlation
+
+
+def pd_isnull(value):
+    """Whether a value read by pandas is missing."""
+    return value is None or (isinstance(value, float) and np.isnan(value)) or \
+        str(value).strip() in ('', 'nan')
+
+
+def obs_whitening(sigma, group, sigma_sys, correlation, name):
+    """Total standard deviations of observations and lower Cholesky factor L
+    of the correlation matrix of their total errors.
+
+    The covariance of the errors is D R D + S, with D = diag(sigma), R the
+    correlation of the independent errors (identity if correlation is None)
+    and S_ij = sigma_sys_i sigma_sys_j if i and j are in the same group (not
+    ''), 0 otherwise. The residuals (model - observation) / total sigma are
+    whitened by L^-1 (see whiten). L is None when the errors are independent,
+    so that nothing has to be done.
+    """
+    total = np.sqrt(sigma**2+sigma_sys**2)
+    grouped = group != ''
+    if correlation is None and not np.any(grouped & (sigma_sys != 0)):
+        return total, None
+    covariance = np.diag(sigma**2) if correlation is None else \
+        correlation*np.outer(sigma, sigma)
+    same_group = (group[:, None] == group[None, :]) & grouped[:, None]
+    covariance = covariance + np.where(same_group, np.outer(sigma_sys, sigma_sys), 0.)
+    try:
+        chol = cholesky(covariance/np.outer(total, total))
+    except np.linalg.LinAlgError:
+        sys.exit('Error for '+name+': the covariance matrix of the observations is not '
+                 'positive definite (check the correlation matrix).')
+    return total, chol
+
+
+def whiten(chol, block):
+    """Whitened residuals (or their derivatives): L^-1 block, where block is
+    a vector or has one row per observation. Nothing is done if L is None."""
+    if chol is None or np.size(block) == 0:
+        return block
+    return solve_triangular(chol, block, lower=True, check_finite=False)

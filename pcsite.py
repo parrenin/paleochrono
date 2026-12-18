@@ -13,7 +13,7 @@ import math as m
 import numpy as np
 import matplotlib.pyplot as mpl
 import pandas as pd
-from scipy.linalg import lu_factor, lu_solve
+from scipy.linalg import block_diag
 from numpy.linalg import cholesky
 from scipy.interpolate import interp1d
 from scipy import stats
@@ -21,7 +21,7 @@ import pickle
 import yaml
 from pcmath import interp_lin_aver, interp_stair_aver, grid, truncation,\
     stretch, interp_lin_slope, mean_distri, stdev_distri, correlation_cholesky,\
-    chol_dot, chol_columns, interp_matrix
+    chol_dot, chol_columns, interp_matrix, obs_errors, obs_whitening, whiten
 import scipy.sparse
 import pccfg
 # from numpy import interp
@@ -557,6 +557,11 @@ class Site(object):
 
 #Reading of observations
 
+        # Correlation matrices of the independent errors of the observations
+        # (None for the identity), see obs_errors in pcmath.
+        correlations = {'icehorizons': None, 'iceintervals': None, 'airhorizons': None,
+                        'airintervals': None, 'delta_depth': None}
+
         if self.archive == 'icecore':
             filename = pccfg.datadir+self.label+'/ice_age_horizons.txt'
         else:
@@ -565,11 +570,14 @@ class Site(object):
             df = pd.read_csv(filename, sep=None, comment='#', engine='python')
             self.icehorizons_depth = df['depth'].to_numpy(dtype=float)
             self.icehorizons_age = df['age'].to_numpy(dtype=float)
-            self.icehorizons_sigma = df['age_unc'].to_numpy(dtype=float)
+            self.icehorizons_sigma, self.icehorizons_group, self.icehorizons_sigma_sys, \
+                correlations['icehorizons'] = obs_errors(df, 'age_unc', filename)
         else:
             self.icehorizons_depth = np.array([])
             self.icehorizons_age = np.array([])
             self.icehorizons_sigma = np.array([])
+            self.icehorizons_group = np.array([], dtype=object)
+            self.icehorizons_sigma_sys = np.array([])
         self.icehorizons_type = np.empty(len(self.icehorizons_depth), dtype=object)
         self.icehorizons_type[:] = ''
 
@@ -625,6 +633,12 @@ class Site(object):
                 self.icehorizons_age = np.append(self.icehorizons_age, age)
                 self.icehorizons_sigma = np.append(self.icehorizons_sigma, sigma)
                 self.icehorizons_type = np.append(self.icehorizons_type, 'C14')
+                # The calibrated C14 ages have independent errors.
+                self.icehorizons_group = np.append(self.icehorizons_group, '')
+                self.icehorizons_sigma_sys = np.append(self.icehorizons_sigma_sys, 0.)
+            if correlations['icehorizons'] is not None:
+                correlations['icehorizons'] = block_diag(correlations['icehorizons'],
+                                                         np.eye(len(df)))
 
         if self.archive == 'icecore':
             filename = pccfg.datadir+self.label+'/ice_age_intervals.txt'
@@ -635,12 +649,15 @@ class Site(object):
             self.iceintervals_depthtop = df['depth_top'].to_numpy(dtype=float)
             self.iceintervals_depthbot = df['depth_bot'].to_numpy(dtype=float)
             self.iceintervals_duration = df['duration'].to_numpy(dtype=float)
-            self.iceintervals_sigma = df['dur_unc'].to_numpy(dtype=float)
+            self.iceintervals_sigma, self.iceintervals_group, self.iceintervals_sigma_sys, \
+                correlations['iceintervals'] = obs_errors(df, 'dur_unc', filename)
         else:
             self.iceintervals_depthtop = np.array([])
             self.iceintervals_depthbot = np.array([])
             self.iceintervals_duration = np.array([])
             self.iceintervals_sigma = np.array([])
+            self.iceintervals_group = np.array([], dtype=object)
+            self.iceintervals_sigma_sys = np.array([])
 
         if self.archive == 'icecore':
             filename = pccfg.datadir+self.label+'/air_age_horizons.txt'
@@ -648,11 +665,14 @@ class Site(object):
                 df = pd.read_csv(filename, sep=None, comment='#', engine='python')
                 self.airhorizons_depth = df['depth'].to_numpy(dtype=float)
                 self.airhorizons_age = df['age'].to_numpy(dtype=float)
-                self.airhorizons_sigma = df['age_unc'].to_numpy(dtype=float)
+                self.airhorizons_sigma, self.airhorizons_group, self.airhorizons_sigma_sys, \
+                    correlations['airhorizons'] = obs_errors(df, 'age_unc', filename)
             else:
                 self.airhorizons_depth = np.array([])
                 self.airhorizons_age = np.array([])
                 self.airhorizons_sigma = np.array([])
+                self.airhorizons_group = np.array([], dtype=object)
+                self.airhorizons_sigma_sys = np.array([])
 
             filename = pccfg.datadir+self.label+'/air_age_intervals.txt'
             if os.path.isfile(filename):
@@ -660,84 +680,50 @@ class Site(object):
                 self.airintervals_depthtop = df['depth_top'].to_numpy(dtype=float)
                 self.airintervals_depthbot = df['depth_bot'].to_numpy(dtype=float)
                 self.airintervals_duration = df['duration'].to_numpy(dtype=float)
-                self.airintervals_sigma = df['dur_unc'].to_numpy(dtype=float)
+                self.airintervals_sigma, self.airintervals_group, self.airintervals_sigma_sys, \
+                    correlations['airintervals'] = obs_errors(df, 'dur_unc', filename)
             else:
                 self.airintervals_depthtop = np.array([])
                 self.airintervals_depthbot = np.array([])
                 self.airintervals_duration = np.array([])
                 self.airintervals_sigma = np.array([])
+                self.airintervals_group = np.array([], dtype=object)
+                self.airintervals_sigma_sys = np.array([])
 
             filename = pccfg.datadir+self.label+'/delta_depths.txt'
             if os.path.isfile(filename):
                 df = pd.read_csv(filename, sep=None, comment='#', engine='python')
                 self.delta_depth_depth = df['air_depth'].to_numpy(dtype=float)
                 self.delta_depth_delta_depth = df['Ddepth'].to_numpy(dtype=float)
-                self.delta_depth_sigma = df['Ddepth_unc'].to_numpy(dtype=float)
+                self.delta_depth_sigma, self.delta_depth_group, self.delta_depth_sigma_sys, \
+                    correlations['delta_depth'] = obs_errors(df, 'Ddepth_unc', filename)
             else:
                 self.delta_depth_depth = np.array([])
                 self.delta_depth_delta_depth = np.array([])
                 self.delta_depth_sigma = np.array([])
+                self.delta_depth_group = np.array([], dtype=object)
+                self.delta_depth_sigma_sys = np.array([])
 
 
-        self.icehorizons_correlation = np.diag(np.ones(np.size(self.icehorizons_depth)))
-        self.iceintervals_correlation = np.diag(np.ones(np.size(self.iceintervals_depthtop)))
-        if self.archive == 'icecore':
-            self.airhorizons_correlation = np.diag(np.ones(np.size(self.airhorizons_depth)))
-            self.airintervals_correlation = np.diag(np.ones(np.size(self.airintervals_depthtop)))
-            self.delta_depth_correlation = np.diag(np.ones(np.size(self.delta_depth_depth)))
-#        print self.icehorizons_correlation
+        for filename in [pccfg.datadir+'/parameters_covariance_observations_all_sites.py',
+                         pccfg.datadir+self.label+'/parameters_covariance_observations.py']:
+            if os.path.isfile(filename):
+                sys.exit('Error: '+filename+' is no longer read. The correlations of the '
+                         'observations are now defined by the columns group and sigma_sys '
+                         'of the observation files and by <observation file>_correlation.txt '
+                         'files (see the README).')
 
-        filename = pccfg.datadir+'/parameters_covariance_observations_all_sites.py'
-        if os.path.isfile(filename):
-            exec(open(filename).read())
-
-        filename = pccfg.datadir+self.label+'/parameters_covariance_observations.py'
-        if os.path.isfile(filename):
-            exec(open(filename).read())
-        
-        if np.any(self.icehorizons_correlation != \
-                  np.diag(np.ones(np.size(self.icehorizons_depth)))):
-            self.icehorizons_correlation_bool = True
-            self.icehorizons_chol = cholesky(self.icehorizons_correlation)
-            #FIXME: we LU factor a triangular matrix. This is suboptimal.
-            #We should set lu_piv directly instead.
-            self.icehorizons_lu_piv = lu_factor(np.transpose(self.icehorizons_chol))
-        else:
-            self.icehorizons_correlation_bool = False
-            
-        if np.any(self.iceintervals_correlation != \
-                  np.diag(np.ones(np.size(self.iceintervals_depthtop)))):
-            self.iceintervals_correlation_bool = True
-            self.iceintervals_chol = cholesky(self.iceintervals_correlation)
-            self.iceintervals_lu_piv = lu_factor(np.transpose(self.iceintervals_chol))
-        else:
-            self.iceintervals_correlation_bool = False
-            
-        if self.archive == 'icecore':
-
-            if np.any(self.airhorizons_correlation != \
-                      np.diag(np.ones(np.size(self.airhorizons_depth)))):
-                self.airhorizons_correlation_bool = True
-                self.airhorizons_chol = cholesky(self.airhorizons_correlation)
-                self.airhorizons_lu_piv = lu_factor(np.transpose(self.airhorizons_chol))
-            else:
-                self.airhorizons_correlation_bool = False
-
-            if np.any(self.airintervals_correlation != \
-                      np.diag(np.ones(np.size(self.airintervals_depthtop)))):
-                self.airintervals_correlation_bool = True
-                self.airintervals_chol = cholesky(self.airintervals_correlation)
-                self.airintervals_lu_piv = lu_factor(np.transpose(self.airintervals_chol))
-            else:
-                self.airintervals_correlation_bool = False
-                
-            if np.any(self.delta_depth_correlation != \
-                      np.diag(np.ones(np.size(self.delta_depth_depth)))):
-                self.delta_depth_correlation_bool = True
-                self.delta_depth_chol = cholesky(self.delta_depth_correlation)
-                self.delta_depth_lu_piv = lu_factor(np.transpose(self.delta_depth_chol))
-            else:
-                self.delta_depth_correlation_bool = False
+        # Total standard deviations of the observations, and Cholesky factors of
+        # the correlations of their errors (None when they are independent).
+        for name in correlations:
+            if self.archive != 'icecore' and name not in ('icehorizons', 'iceintervals'):
+                continue
+            sigma, chol = obs_whitening(getattr(self, name+'_sigma'),
+                                        getattr(self, name+'_group'),
+                                        getattr(self, name+'_sigma_sys'),
+                                        correlations[name], self.label+' '+name)
+            setattr(self, name+'_sigma', sigma)
+            setattr(self, name+'_chol', chol)
 
         for key in self.tuning:
             filename = pccfg.datadir+self.label+'/'+self.tuning[key]["data_file"]
@@ -1300,29 +1286,24 @@ class Site(object):
         """Calculate the residuals from the vector of the variables"""
         resi_age = (self.fct_age(self.icehorizons_depth)-self.icehorizons_age)\
                    /self.icehorizons_sigma
-        if self.icehorizons_correlation_bool:
-            resi_age = lu_solve(self.icehorizons_lu_piv, resi_age)
+        resi_age = whiten(self.icehorizons_chol, resi_age)
         resi_iceint = (pccfg.way*(self.fct_age(self.iceintervals_depthbot)-\
                       self.fct_age(self.iceintervals_depthtop))-\
                       self.iceintervals_duration)/self.iceintervals_sigma
-        if self.iceintervals_correlation_bool:
-            resi_iceint = lu_solve(self.iceintervals_lu_piv, resi_iceint)
+        resi_iceint = whiten(self.iceintervals_chol, resi_iceint)
             
 
         if self.archive == 'icecore':
             resi_airage = (self.fct_airage(self.airhorizons_depth)-self.airhorizons_age)/\
                           self.airhorizons_sigma
-            if self.airhorizons_correlation_bool:
-                resi_airage = lu_solve(self.airhorizons_lu_piv, resi_airage)
+            resi_airage = whiten(self.airhorizons_chol, resi_airage)
             resi_airint = (pccfg.way*(self.fct_airage(self.airintervals_depthbot)-\
                            self.fct_airage(self.airintervals_depthtop))-\
                            self.airintervals_duration)/self.airintervals_sigma
-            if self.airintervals_correlation_bool:
-                resi_airint = lu_solve(self.airintervals_lu_piv, resi_airint)
+            resi_airint = whiten(self.airintervals_chol, resi_airint)
             resi_delta_depth = (self.fct_delta_depth(self.delta_depth_depth)-\
                                 self.delta_depth_delta_depth)/self.delta_depth_sigma
-            if self.delta_depth_correlation_bool:
-                resi_delta_depth = lu_solve(self.delta_depth_lu_piv, resi_delta_depth)
+            resi_delta_depth = whiten(self.delta_depth_chol, resi_delta_depth)
             resi = np.concatenate((resi_age, resi_airage,
                                    resi_iceint, resi_airint, resi_delta_depth))
         else:
@@ -1345,28 +1326,23 @@ class Site(object):
 
     def residuals_jacobian(self):
         resi_age_jac = self.fct_age_jac(self.icehorizons_depth)/self.icehorizons_sigma
-        if self.icehorizons_correlation_bool:
-            resi_age_jac = lu_solve(self.icehorizons_lu_piv, np.transpose(resi_age_jac))
+        resi_age_jac = np.transpose(whiten(self.icehorizons_chol, np.transpose(resi_age_jac)))
         resi_iceint_jac = pccfg.way*(self.fct_age_jac(self.iceintervals_depthbot)-\
                       self.fct_age_jac(self.iceintervals_depthtop))/self.iceintervals_sigma
-        if self.iceintervals_correlation_bool:
-            resi_iceint_jac = lu_solve(self.iceintervals_lu_piv, np.transpose(resi_iceint_jac))
-            resi_iceint_jac = np.transpose(resi_iceint_jac)
+        resi_iceint_jac = np.transpose(whiten(self.iceintervals_chol,
+                                              np.transpose(resi_iceint_jac)))
         if self.archive == 'icecore':
             resi_airage_jac = self.fct_airage_jac(self.airhorizons_depth)/self.airhorizons_sigma
-            if self.airhorizons_correlation_bool:
-                resi_airage_jac = lu_solve(self.airhorizons_lu_piv, np.transpose(resi_airage_jac))
-                resi_airage_jac = np.transpose(resi_airage_jac)
+            resi_airage_jac = np.transpose(whiten(self.airhorizons_chol,
+                                                  np.transpose(resi_airage_jac)))
             resi_airint_jac = pccfg.way*(self.fct_airage_jac(self.airintervals_depthbot)-\
                           self.fct_airage_jac(self.airintervals_depthtop))/self.airintervals_sigma
-            if self.airintervals_correlation_bool:
-                resi_airint_jac = lu_solve(self.airintervals_lu_piv, np.transpose(resi_airint_jac))
-                resi_airint_jac = np.transpose(resi_airint_jac)
+            resi_airint_jac = np.transpose(whiten(self.airintervals_chol,
+                                                  np.transpose(resi_airint_jac)))
             resi_delta_depth_jac = self.fct_delta_depth_jac(self.delta_depth_depth)/ \
                                     self.delta_depth_sigma
-            if self.delta_depth_correlation_bool:
-                resi_delta_depth_jac = lu_solve(self.delta_depth_lu_piv, np.transpose(resi_delta_depth_jac))
-                resi_delta_depth_jac = np.transpose(resi_delta_depth_jac)
+            resi_delta_depth_jac = np.transpose(whiten(self.delta_depth_chol,
+                                                       np.transpose(resi_delta_depth_jac)))
             resi_jac = np.concatenate((resi_age_jac, resi_airage_jac, resi_iceint_jac, resi_airint_jac, 
                                resi_delta_depth_jac),
                               axis = 1)
