@@ -19,8 +19,15 @@ TODO: Divide cost fct by 2 for consistency with least_squares.
 """
 
 
+import os
 import sys
 import time
+# Limit the number of threads of the linear algebra library (BLAS) before
+# numpy is imported: beyond a few threads, the matrices of paleochrono are too
+# small to gain anything, and OpenBLAS becomes slower and more erratic. Set
+# these environment variables yourself to choose another value.
+for _var in ['OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS', 'OMP_NUM_THREADS']:
+    os.environ.setdefault(_var, str(min(6, os.cpu_count() or 1)))
 import multiprocessing
 import math as m
 import numpy as np
@@ -34,7 +41,6 @@ from pcsite import Site
 from pcsitepair import SitePair
 from functools import partial
 import gc
-import os
 import io
 import contextlib
 if os.name != 'nt':
